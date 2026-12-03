@@ -416,7 +416,7 @@ class SolverMD(Logger):
         self.logger.info(f"Loaded starting positions from file: {start_file}")
         if 'vx' in df.columns:
             self.logger.info("Loading starting velocities from file.")
-            vel = np.ascontiguousarray(df[['vx', 'vy', 'vz']].values)
+            vel = np.ascontiguousarray(df[['vx', 'vy', 'vz']].values, dtype=np.float64)
         else:
             if kBT is None:
                 raise ValueError("kBT must be provided to generate random velocities.")

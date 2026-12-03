@@ -224,6 +224,11 @@ double compute_lj_forces(int n_p, double L, double *pos, double *params, double 
     double r_mag, f_mag, V_mag;
     double potential_energy = 0.0;
     double epsilon, sigma, al, be;
+    /* [WCA patch 2026-11-23] MAZE_LJ_WCA=1: purely repulsive LJ (Weeks-Chandler-Andersen), per-pair cutoff 2^(1/6) sigma,
+     * U = 4e[(s/r)^12-(s/r)^6] + e (alpha = 0, beta = e set in particles_init_potential_lj), as LAMMPS lj/cut with rc = 2^(1/6) sigma */
+    static int wca = -1;
+    if (wca < 0) { const char *w = getenv("MAZE_LJ_WCA"); wca = (w != NULL && atoi(w) != 0); }
+    const double wca_fac = 1.122462048309373;
 
     #pragma omp parallel for private(app, ip, jp, r_diff, r_mag, f_mag, V_mag, epsilon, sigma, al, be, idx1, idx2) reduction(+:potential_energy)
     for (int i = 0; i < n_p; i++) {
@@ -263,6 +268,7 @@ double compute_lj_forces(int n_p, double L, double *pos, double *params, double 
             epsilon = epsilon_lj[idx2];
             al = alpha[idx2];
             be = beta[idx2];
+            if (wca && r_mag > wca_fac * sigma) continue;
 
             //write f_mag and V_mag for lennard-jones potential
             f_mag = 4 * epsilon * (12 * pow(sigma / r_mag, 12) - 6 * pow(sigma / r_mag, 6)) / r_mag - al;
@@ -831,8 +837,10 @@ void compute_stress_tensor_forces_pbc(
      * subtracted (analogue of the dielectric interface patch). */
     const int wallm = wall_any && electrode_active();
     /* With the slab clip the owner map has unowned nodes inside the integration balls (beyond the interface); the old
-     * geometric fallback would add open pieces of ball surface in the barrier: with MAZE_ST_WALL they are skipped. */
-    const int st_skip_unowned = wall_any;
+     * geometric fallback then adds open pieces of ball surface in the barrier. MAZE_ST_SKIP_UNOWNED=1 (implied by
+     * MAZE_ST_WALL) skips them. */
+    const char *su = getenv("MAZE_ST_SKIP_UNOWNED");
+    const int st_skip_unowned = wall_any || (su != NULL && atoi(su) != 0);
 
     #pragma omp parallel for
     for (int p_idx = 0; p_idx < n_p; p_idx++) {

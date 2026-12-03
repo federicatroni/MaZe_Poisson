@@ -486,6 +486,7 @@ static double eps_mix_eval(double eps1, double eps2, double frac)
  * slab_eps_layers() fills, per grid layer k, the solvent eps of the x,y edges (sx) and of the z edge k -> k+1 (sz). */
 static int slab_eps_init = 0, slab_eps_on = 0;
 static double slab_zc = 0.0, slab_H = 0.0, slab_eps_o = 1.0;
+static int slab_prof_n = 0; static double slab_prof_z[512], slab_prof_f[512];
 static void slab_eps_setup(void) {
     slab_eps_init = 1;
     const char *e = getenv("MAZE_EPS_OUT"), *w = getenv("MAZE_WALL");
@@ -498,7 +499,28 @@ static void slab_eps_setup(void) {
     if (he != NULL) H_A = atof(he);
     slab_zc = zc_A / bohr_A; slab_H = H_A / bohr_A; slab_eps_o = atof(e); slab_eps_on = 1;
     mpi_printf("[slit_dsl] dielectric slab: inside |z-%g|<%g A uniaxial, outside eps_o=%g\n", zc_A, H_A, slab_eps_o);
+    /* [slit_dsl patch 2026-10-16] smooth profile: env MAZE_EPS_PROFILE = file with rows "|z-zc| [A], f" (f in [0,1], increasing |z|);
+     * eps(z) = eps_o + (eps_in - eps_o) f(|z-zc|) for both eps_par and eps_perp, linear interpolation, f = last value beyond the table.
+     * With a profile the ST owner map is NOT clipped (forces need the volume term; static energies are unaffected). */
+    const char *pf = getenv("MAZE_EPS_PROFILE");
+    if (pf != NULL) {
+        FILE *fp = fopen(pf, "r");
+        if (fp == NULL) { mpi_fprintf(stderr, "MAZE_EPS_PROFILE: cannot open %s\n", pf); exit(1); }
+        double a, b; char line[256];
+        while (fgets(line, sizeof line, fp) != NULL && slab_prof_n < 512)
+            if (sscanf(line, "%lf,%lf", &a, &b) == 2) { slab_prof_z[slab_prof_n] = a / bohr_A; slab_prof_f[slab_prof_n] = b; slab_prof_n++; }
+        fclose(fp);
+        if (slab_prof_n < 2) { mpi_fprintf(stderr, "MAZE_EPS_PROFILE: need >= 2 rows\n"); exit(1); }
+        mpi_printf("[slit_dsl] eps profile %s: %d rows, f(0)=%g, f(%g A)=%g\n", pf, slab_prof_n, slab_prof_f[0], slab_prof_z[slab_prof_n-1]*bohr_A, slab_prof_f[slab_prof_n-1]);
+    }
 }
+static double slab_prof(double ad) {   // f(|z-zc|) in bohr
+    if (ad <= slab_prof_z[0]) return slab_prof_f[0];
+    for (int i = 1; i < slab_prof_n; i++)
+        if (ad <= slab_prof_z[i]) return slab_prof_f[i-1] + (slab_prof_f[i] - slab_prof_f[i-1]) * (ad - slab_prof_z[i-1]) / (slab_prof_z[i] - slab_prof_z[i-1]);
+    return slab_prof_f[slab_prof_n - 1];
+}
+int slab_eps_profile_on(void) { return slab_prof_n > 0; }
 int slab_eps_active(double *zc, double *H, double *eps_o) {
     if (!slab_eps_init) slab_eps_setup();
     if (slab_eps_on) { *zc = slab_zc; *H = slab_H; *eps_o = slab_eps_o; }
@@ -614,6 +636,15 @@ static void slab_eps_layers_impl(int n, double h, double L, double eps_s, double
         return;
     }
     const double tol = 1e-6 * h;
+    if (slab_prof_n > 0) {   // [slit_dsl patch 2026-10-16] smooth profile; z edges evaluated at the edge midpoint
+        for (int k = 0; k < n; k++) {
+            double d = k * h - zc; d -= L * round(d / L);
+            double f = slab_prof(fabs(d)), fm = slab_prof(fabs(d + 0.5 * h));
+            sx[k] = eo + (eps_s - eo) * f;
+            sz[k] = eo + (eps_perp - eo) * fm;
+        }
+        return;
+    }
     for (int k = 0; k < n; k++) {
         double d = k * h - zc; d -= L * round(d / L);
         double ad = fabs(d);
@@ -623,6 +654,72 @@ static void slab_eps_layers_impl(int n, double h, double L, double eps_s, double
         double f = in / h; if (f > 1.0) f = 1.0;
         sz[k] = 1.0 / (f / eps_perp + (1.0 - f) / eo);
     }
+}
+
+/* [slit_dsl patch 2026-10-16] hydrated-cavity shell state (see MAZE_SHELL in grid_update_eps_and_k2_sphere) */
+static int shell_init = 0, shell_ns = 0; static double shell_Rs[16], shell_w = 1.0;
+static unsigned char *shell_mask = NULL; static long shell_mask_size = 0;
+static int shell_setup(void) {
+    if (!shell_init) {
+        shell_init = 1;
+        const char *sh = getenv("MAZE_SHELL"); if (sh == NULL) return 0;
+        const double bohr_A = 0.529177210903; char buf[256]; strncpy(buf, sh, 255); buf[255] = 0;
+        for (char *tok = strtok(buf, ","); tok != NULL && shell_ns < 16; tok = strtok(NULL, ",")) shell_Rs[shell_ns++] = atof(tok) / bohr_A;
+        const char *w = getenv("MAZE_SHELL_W"); shell_w = (w != NULL ? atof(w) : 1.0) / bohr_A;
+        mpi_printf("[slit_dsl] hydrated shell ON: %d types, Rs[0]=%g A, w=%g A\n", shell_ns, shell_Rs[0]*bohr_A, shell_w*bohr_A);
+    }
+    return shell_ns > 0;
+}
+static double shell_S(double d, double rs, double *dS) {   // smooth step: 1 inside, cosine ramp over [rs - w/2, rs + w/2]
+    const double a = rs - 0.5 * shell_w, b = rs + 0.5 * shell_w;
+    if (dS) *dS = 0.0;
+    if (d <= a) return 1.0;
+    if (d >= b) return 0.0;
+    const double x = M_PI * (d - a) / shell_w;
+    if (dS) *dS = -0.5 * sin(x) * M_PI / shell_w;
+    return 0.5 * (1.0 + cos(x));
+}
+/* Force of the moving shell boundaries: F_i = -dU/dR_i at fixed charges = (h / 8 pi) sum_e (dphi_e)^2 d eps_e / dR_i over the edges whose
+ * eps is set by ion i's ramp (U = (h/8pi) sum_e eps_e dphi_e^2 at the solution). Added to forces (fcs_elec). phi needs valid ghost slices. */
+void shell_forces(grid *g, particles *p, const double *phi, double *forces) {
+    if (!shell_setup() || shell_mask == NULL) return;
+    const int n = g->n, n_local = g->n_local, n_start = g->n_start; const double h = g->h, L = g->L;
+    double *slx = (double *)malloc((size_t)n * sizeof(double)), *slz = (double *)malloc((size_t)n * sizeof(double));
+    slab_eps_layers(n, h, L, g->eps_s, g->eps_perp, slx, slz);
+    for (int q = 0; q < p->n_p; q++) {
+        const int t = p->types[q]; if (t >= shell_ns) continue;
+        const double rout = shell_Rs[t] + 0.5 * shell_w; const int Rq = (int)ceil(rout / h) + 1;
+        const int iq = (int)round(p->pos[q*3+0] / h), jq = (int)round(p->pos[q*3+1] / h), kq = (int)round(p->pos[q*3+2] / h);
+        double F[3] = {0, 0, 0};
+        for (int di = -Rq; di <= Rq; di++) for (int dj = -Rq; dj <= Rq; dj++) for (int dk = -Rq; dk <= Rq; dk++) {
+            const int ii_g = pbc_grid_index(iq + di, n), jj = pbc_grid_index(jq + dj, n), kk = pbc_grid_index(kq + dk, n);
+            const int ii = ii_g - n_start; if (ii < 0 || ii >= n_local) continue;
+            const long idx = (long)kk + (long)jj * n + (long)ii * (long)n * n;
+            const double *E3[3] = {g->eps_x, g->eps_y, g->eps_z};
+            for (int e = 0; e < 3; e++) {
+                if (!shell_mask[3*idx+e]) continue;
+                double dx = ii_g * h - p->pos[q*3+0] + (e == 0 ? 0.5*h : 0), dy = jj * h - p->pos[q*3+1] + (e == 1 ? 0.5*h : 0), dz = kk * h - p->pos[q*3+2] + (e == 2 ? 0.5*h : 0);
+                dx -= L * round(dx / L); dy -= L * round(dy / L); dz -= L * round(dz / L);
+                const double d = sqrt(dx*dx + dy*dy + dz*dz); double dS;
+                const double S = shell_S(d, shell_Rs[t], &dS);
+                if (dS == 0.0 || d < 1e-12) continue;
+                const double bg = (e == 2 ? slz[kk] : slx[kk]), bulk = (e == 2 ? g->eps_perp : g->eps_s);
+                if (bulk <= bg) continue;
+                const double v = bg + (bulk - bg) * S;
+                if (fabs(v - E3[e][idx]) > 1e-10 * bulk) continue;   // another ion's ramp sets this edge
+                long idx_b;
+                if (e == 0) idx_b = idx + (long)n * n;                                   // ghost slice valid at ii = n_local - 1
+                else if (e == 1) idx_b = (long)kk + (long)pbc_grid_index(jj + 1, n) * n + (long)ii * (long)n * n;
+                else idx_b = (long)pbc_grid_index(kk + 1, n) + (long)jj * n + (long)ii * (long)n * n;
+                const double dphi = phi[idx_b] - phi[idx];
+                const double c = (h / (8.0 * M_PI)) * dphi * dphi * (bulk - bg) * dS / d;   // d eps/dR_i = (bulk-bg) dS * (-(r_e - R_i)/d)
+                F[0] -= c * dx; F[1] -= c * dy; F[2] -= c * dz;
+            }
+        }
+        if (getenv("MAZE_SHELL_DEBUG")) fprintf(stderr, "[shell_forces] ion %d F_shell = %g %g %g (before: %g %g %g)\n", q, F[0], F[1], F[2], forces[3*q+0], forces[3*q+1], forces[3*q+2]);
+        forces[3*q+0] += F[0]; forces[3*q+1] += F[1]; forces[3*q+2] += F[2];
+    }
+    free(slx); free(slz);
 }
 
 void grid_update_eps_and_k2_sphere(grid *g, particles *p)
@@ -647,6 +744,11 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
     unsigned int *owner  = g->st_owner;
     double *slx = (double *)malloc((size_t)n * sizeof(double)), *slz = (double *)malloc((size_t)n * sizeof(double));
     slab_eps_layers(n, h, L, eps_s, eps_perp, slx, slz);   // [slit_dsl patch] per-layer solvent eps
+    /* [slit_dsl patch 2026-10-16] with MAZE_SHELL every cavity-touched edge lies inside its own ion's S = 1 shell (Rs - w/2 > R + h),
+     * so the cavity is mixed with the bulk slit medium, not the fixed background: cavity + shell move rigidly with the ion. */
+    const int shon = shell_setup();
+#define OUTX(k, f) ((shon && (f) > 0.0) ? eps_s : slx[k])
+#define OUTZ(k, f) ((shon && (f) > 0.0) ? eps_perp : slz[k])
 
     /*
      * STEP 2 below always evaluates the analytic edge eps fraction
@@ -694,9 +796,9 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
             for (int k = 0; k < n; k++) {
                 const long idx = base + k;
                 k2[idx] = region[idx] ? 0.0 : kbar2;
-                eps_x[idx] = eps_mix_eval(eps_m, slx[k], fx[k]);
-                eps_y[idx] = eps_mix_eval(eps_m, slx[k], fy[k]);
-                eps_z[idx] = eps_mix_eval(eps_m, slz[k], fz[k]);
+                eps_x[idx] = eps_mix_eval(eps_m, OUTX(k, fx[k]), fx[k]);
+                eps_y[idx] = eps_mix_eval(eps_m, OUTX(k, fy[k]), fy[k]);
+                eps_z[idx] = eps_mix_eval(eps_m, OUTZ(k, fz[k]), fz[k]);
             }
         }
 
@@ -751,9 +853,9 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
         if (continuous_geometry) {
             double fr[3];
             sphere_edge_fractions3(p, x1, y1, z1, h, L, fr);
-            eps_x[idx] = eps_mix_eval(eps_m, slx[k], fr[0]);
-            eps_y[idx] = eps_mix_eval(eps_m, slx[k], fr[1]);
-            eps_z[idx] = eps_mix_eval(eps_m, slz[k], fr[2]);
+            eps_x[idx] = eps_mix_eval(eps_m, OUTX(k, fr[0]), fr[0]);
+            eps_y[idx] = eps_mix_eval(eps_m, OUTX(k, fr[1]), fr[1]);
+            eps_z[idx] = eps_mix_eval(eps_m, OUTZ(k, fr[2]), fr[2]);
             continue;
         }
 
@@ -789,7 +891,7 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
     free(line_off);
     free(line_cand);
 
-    /* [slit_dsl patch] MAZE_NO_CAVITY=1: point ions in the (uniaxial) solvent. The dielectric map is
+    /* [slit_dsl patch] (applied before MAZE_SHELL, so point ions keep their hydration shell) MAZE_NO_CAVITY=1: point ions in the (uniaxial) solvent. The dielectric map is
      * uniform (no cavities) but the radii still define the integration balls / owner map of the stress
      * tensor below, so the ST surface stays ~R away from the CIC charge (a 2-cell ball around a point
      * charge gives 15-40% force errors at h = 0.5, checked in Python 2026-10-11). */
@@ -803,6 +905,42 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
                 region[idx] = 0u; k2[idx] = kbar2;
             }
             mpi_grid_exchange_bot_top_uint(region, n_local, n);
+        }
+    }
+
+    /* [slit_dsl patch 2026-10-16] hydrated cavity: env MAZE_SHELL = "Rs_type0,Rs_type1,..." (A), MAZE_SHELL_W = ramp width (A, default 1).
+     * Edges untouched by any cavity (eps == background exactly) get eps = bg + (bulk - bg) S(d), d = distance of the edge midpoint from
+     * the ion centre, S = 1 for d < Rs - w/2, cosine ramp to 0 at Rs + w/2 (max over ions): the first hydration shell moves with the ion.
+     * bulk = (eps_s, eps_s, eps_perp). Forces of the moving shell boundary: shell_forces() (Hellmann-Feynman on the edge eps). */
+    if (shell_setup()) {
+        if (shell_mask == NULL || shell_mask_size != size) {
+            free(shell_mask); shell_mask = (unsigned char *)malloc((size_t)size * 3); shell_mask_size = size;
+        }
+        #pragma omp parallel for schedule(static)
+        for (long idx = 0; idx < size; idx++) {
+            const int kk = idx % n;
+            shell_mask[3*idx+0] = (eps_x[idx] == slx[kk]); shell_mask[3*idx+1] = (eps_y[idx] == slx[kk]); shell_mask[3*idx+2] = (eps_z[idx] == slz[kk]);
+        }
+        for (int q = 0; q < p->n_p; q++) {
+            const int t = p->types[q]; if (t >= shell_ns) continue;
+            const double rout = shell_Rs[t] + 0.5 * shell_w; const int Rq = (int)ceil(rout / h) + 1;
+            const int iq = (int)round(p->pos[q*3+0] / h), jq = (int)round(p->pos[q*3+1] / h), kq = (int)round(p->pos[q*3+2] / h);
+            for (int di = -Rq; di <= Rq; di++) for (int dj = -Rq; dj <= Rq; dj++) for (int dk = -Rq; dk <= Rq; dk++) {
+                const int ii_g = pbc_grid_index(iq + di, n), jj = pbc_grid_index(jq + dj, n), kk = pbc_grid_index(kq + dk, n);
+                const int ii = ii_g - n_start; if (ii < 0 || ii >= n_local) continue;
+                const long idx = (long)kk + (long)jj * n + (long)ii * (long)n * n;
+                for (int e = 0; e < 3; e++) {
+                    if (!shell_mask[3*idx+e]) continue;
+                    double dx = ii_g * h - p->pos[q*3+0] + (e == 0 ? 0.5*h : 0), dy = jj * h - p->pos[q*3+1] + (e == 1 ? 0.5*h : 0), dz = kk * h - p->pos[q*3+2] + (e == 2 ? 0.5*h : 0);
+                    dx -= L * round(dx / L); dy -= L * round(dy / L); dz -= L * round(dz / L);
+                    const double S = shell_S(sqrt(dx*dx + dy*dy + dz*dz), shell_Rs[t], NULL);
+                    if (S <= 0.0) continue;
+                    double *ep = (e == 0 ? eps_x : (e == 1 ? eps_y : eps_z)) + idx;
+                    const double bg = (e == 2 ? slz[kk] : slx[kk]), bulk = (e == 2 ? eps_perp : eps_s);
+                    const double v = bg + (bulk - bg) * S;
+                    if (v > *ep) *ep = v;
+                }
+            }
         }
     }
 
@@ -859,7 +997,7 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
                     if (ii < 0 || ii >= n_local) continue;
                     long idx = (long)kk + (long)jj * n + (long)ii * (long)n * n;
                     if (region[idx] == 0) region[idx] = 2u;
-                    if (slab_on) {   // [slit_dsl patch] control volumes stop below the dielectric interface (closed surface in the slab medium)
+                    if (slab_on && slab_prof_n == 0) {   // [slit_dsl patch] control volumes stop below the dielectric interface (closed surface in the slab medium)
                         double dzs = kk * h - slab_zc0; dzs -= L * round(dzs / L);
                         if (st_wall_on) { if (fabs(dzs) > slab_H0 + 1e-6 * h) continue; }   // [st wall patch] interface plane allowed
                         else if (fabs(dzs) > slab_H0 - 1e-6 * h) continue;
@@ -884,7 +1022,7 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
         }
     }
     free(owner_metric);
-    if (st_wall_on && !electrode_active() && slab_on) {
+    if (st_wall_on && !electrode_active() && slab_on && slab_prof_n == 0) {
         /* [st wall patch] first barrier plane: owned by the owner of the interface-plane node of the same column, so the
          * enclosed interface patch is exactly the owned interface cross-section and the bottom (top) face lies at z_if -+ 1.5 h */
         for (int kk = 0; kk < n; kk++) {

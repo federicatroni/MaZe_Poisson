@@ -2,7 +2,7 @@
 Solvent eps = diag(eps_par, eps_par, eps_perp) only inside |z - L/2| <= H (H = MAZE_SLIT_H, default 5 A), eps = MAZE_EPS_OUT (default 1) outside.
 model = cav (dielectric cavities, eps_int = 2, radii MAZE_RADII, default 1.5,3.0 A) | point (MAZE_NO_CAVITY=1, radii only set the ST balls).
 Usage: run_slit_slab.py model start.csv outdir N_steps [eps_perp=2.1] [L=40] [h=0.5] [thermostat=0] [stride=1] [seed]
-Env: MAZE_EPS_PAR (default 59.2), MAZE_SLIT_H, MAZE_RADII, MAZE_SC_D (hard15 recommended), MAZE_TOL (default 1e-7), MAZE_DT (fs, default 0.5),
+Env: MAZE_EPS_PAR (default 59.2), MAZE_EPS_INT (default 2), MAZE_POT (SC | LJ_WCA | LJ_JC), MAZE_WALL_S0, MAZE_SLIT_H, MAZE_RADII, MAZE_SC_D (hard15 recommended), MAZE_TOL (default 1e-7), MAZE_DT (fs, default 0.5),
 MAZE_OUT_FORMAT (csv | bin, default csv), MAZE_BIN_PRECISION (float32 | float64, default float32).
 Walls: MAZE_WALL = L/2,H,0.98833*R+,0.98833*R- (types P,M), purely steric. See README.md for the C-library variables."""
 import os, sys, numpy as np
@@ -15,6 +15,8 @@ os.makedirs(outdir, exist_ok=True)
 os.environ['MAZE_EPS_PERP'] = str(eperp)
 RP, RM = map(float, os.environ.get('MAZE_RADII', '1.5,3.0').split(','))
 os.environ['MAZE_WALL'] = f"{L/2},{os.environ.get('MAZE_SLIT_H', '5.0')},{0.98833*RP:.4f},{0.98833*RM:.4f}"
+# MAZE_WALL_S0="s0P,s0M" overrides the wall s0 (A), e.g. for WCA (MAZE_WALL_LJ_KCAL) or Steele 10-4 (MAZE_WALL_1004) walls
+if os.environ.get('MAZE_WALL_S0'): os.environ['MAZE_WALL'] = f"{L/2},{os.environ.get('MAZE_SLIT_H', '5.0')},{os.environ['MAZE_WALL_S0']}"
 os.environ.setdefault('MAZE_SLAB_CORR', '1')   # Yeh-Berkowitz slab correction with the slab eps_z (see README.md)
 os.environ.setdefault('MAZE_EPS_OUT', '1')
 os.environ.setdefault('MAZE_ST_WALL', '1')     # exact closure of the ST control volume at the dielectric interface
@@ -32,12 +34,21 @@ def _d15(s):
 if scd == 'hard15': scd = '3.170,4.796,6.434' if (RP, RM) == (1.5, 3.0) else ','.join(f'{_d15(x):.3f}' for x in (2*RP, RP+RM, 2*RM))
 dpp, dpm, dmm = scd.split(',')
 with open(f'{outdir}/sc.csv', 'w') as f: f.write(f"type1,type2,nu,d\nP,P,48,{dpp}\nP,M,48,{dpm}\nM,M,48,{dmm}\n")
+# Ion-ion potential: SC (default) | MAZE_POT=LJ_WCA (WCA, eps 0.1553 kcal/mol, sigma PP 3.32, PM 5.41, MM 7.07 A; sets MAZE_LJ_WCA=1)
+# | MAZE_POT=LJ_JC (full Joung-Cheatham SPC/E LJ, Lorentz-Berthelot)
+pot, pfile = 'SC', f'{outdir}/sc.csv'
+if os.environ.get('MAZE_POT') == 'LJ_WCA':
+    os.environ['MAZE_LJ_WCA'] = '1'; K = 4.184; pot, pfile = 'LJ', f'{outdir}/lj.csv'
+    with open(pfile, 'w') as f: f.write(f"type1,type2,sigma,epsilon\nP,P,3.32,{0.1553*K}\nP,M,5.41,{0.1553*K}\nM,M,7.07,{0.1553*K}\n")
+if os.environ.get('MAZE_POT') == 'LJ_JC':
+    K = 4.184; pot, pfile = 'LJ', f'{outdir}/lj.csv'
+    with open(pfile, 'w') as f: f.write(f"type1,type2,sigma,epsilon\nP,P,2.1595,{0.3526418*K}\nP,M,3.4950,{0.06715*K}\nM,M,4.8305,{0.0127850*K}\n")
 n_p = sum(1 for _ in open(start)) - 1
-d = {'grid_setting': dict(N=int(round(L/h)), N_p=n_p, L_ang=L, eps_s=epar, eps_int=2.0, N_typs=2, particles_file=f'{outdir}/species.csv',
+d = {'grid_setting': dict(N=int(round(L/h)), N_p=n_p, L_ang=L, eps_s=epar, eps_int=float(os.environ.get('MAZE_EPS_INT', '2.0')), N_typs=2, particles_file=f'{outdir}/species.csv',
                           input_file=start, I=0.0, w_ang=0.0),
      'output_settings': dict(path=f'{outdir}/', print_energy=True, print_solute=True, print_temperature=True, stride=stride, flushstride=10,
                              format=os.environ.get('MAZE_OUT_FORMAT', 'csv'), bin_precision=os.environ.get('MAZE_BIN_PRECISION', 'float32')),
-     'md_variables': dict(N_steps=nsteps, T=298.15, dt_fs=float(os.environ.get('MAZE_DT', '0.5')), potential='SC', potential_params_file=f'{outdir}/sc.csv',
+     'md_variables': dict(N_steps=nsteps, T=298.15, dt_fs=float(os.environ.get('MAZE_DT', '0.5')), potential=pot, potential_params_file=pfile,
                           integrator='OVRVO' if thermo else 'VERLET', thermostat=thermo, gamma=1e-3,
                           method='MAZE-MULTIGRID', tol=float(os.environ.get('MAZE_TOL', '1e-7')), poisson_boltzmann=True, eps_map='SPHERE', pb_force='STRESS_TENSOR',
                           stress_tensor_bc='PBC', probe_radius_ang=0.0)}

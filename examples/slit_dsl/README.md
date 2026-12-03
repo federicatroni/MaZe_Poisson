@@ -44,3 +44,25 @@ Driver variables: `MAZE_EPS_PAR` (eps_par), `MAZE_SLIT_H` (slit half-width, A), 
 MAZE_EPS_PAR=66.1 MAZE_SLIT_H=7.5 MAZE_TOL=1e-5 MAZE_DT=2 OMP_NUM_THREADS=8 python3 run_slit_slab.py cav start.csv outdir 150000 2.1 40 0.5 1 5 7521
 python3 make_restart.py outdir/solute.csv restart.csv 32
 ```
+
+## Graphene-like slit, WCA short range (2026-11)
+Short range matched to the explicit SPC/E runs (graphene_nacl_10A): ion-ion WCA and repulsive Steele 10-4 walls.
+| variable | meaning |
+|---|---|
+| `MAZE_POT=LJ_WCA` (driver) / `MAZE_LJ_WCA=1` (library) | ion-ion WCA: LJ cut at 2^(1/6) sigma, shifted by +eps (driver writes eps 0.1553 kcal/mol, sigma 3.32 / 5.41 / 7.07 A) |
+| `MAZE_POT=LJ_JC` (driver) | full Joung-Cheatham SPC/E LJ |
+| `MAZE_WALL_S0="s0P,s0M"` (driver) | wall sigma per type [A], overrides 0.98833 R |
+| `MAZE_WALL_LJ_KCAL=eps` | WCA walls (LAMMPS wall/lj126, shifted), sigma = s0 |
+| `MAZE_WALL_1004="epsP,epsM"` | Steele 10-4 walls (kcal/mol), sigma = s0; `MAZE_WALL_RHO` (A^-2, default 0.382), `MAZE_WALL_RC` (A, default 10), `MAZE_WALL_1004_REP=1` repulsive part only (cut at s = sigma, shifted) |
+| `MAZE_EPS_INT` (driver) | eps inside the cavities (default 2) |
+| `MAZE_MG_SEMI_HZ=1` | semi-MG: z coupling from the column harmonic mean (needed for strong eps jumps along z) |
+| `MAZE_EPS_PROFILE=file` | smooth eps(z) profile instead of the sharp slab (rows "\|z-zc\| [A], f") |
+| `MAZE_SHELL="Rs+,Rs-"`, `MAZE_SHELL_W` | hydrated shell of bulk eps moving with each ion |
+| `MAZE_ST_ZCORR=files`, `MAZE_ST_SKIP_UNOWNED=1` | one-body ST z-force tables (superseded by `MAZE_ST_WALL`); skip unowned ball pieces |
+
+Example (10.05 A graphene slit, PM at eps_perp = 3.24):
+```
+MAZE_ST_WALL=1 MAZE_MG_SEMI=1 MAZE_TOL=1e-5 MAZE_DT=2 MAZE_OUT_FORMAT=bin MAZE_SLIT_H=5.025 MAZE_RADII=1.5,3.0 MAZE_EPS_PAR=86.4 \
+MAZE_EPS_INT=1.0 MAZE_POT=LJ_WCA MAZE_WALL_S0=1.914,4.684 MAZE_WALL_1004=0.0937,0.0937 MAZE_WALL_1004_REP=1 \
+OMP_NUM_THREADS=4 python3 run_slit_slab.py point start.csv outdir 150000 3.24 40 0.5 1 5 9601
+```

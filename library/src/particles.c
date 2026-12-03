@@ -303,6 +303,7 @@ void particles_init_potential_lj(particles *p, double *pot_params) {
             v_shift = 4 * epsilon * (pow(sigma / r_cut, 12) - pow(sigma / r_cut, 6));
             alpha = 4 * (12 * epsilon * pow(sigma / r_cut, 12) - 6 * epsilon * pow(sigma / r_cut, 6)) / r_cut;
             beta = - v_shift - alpha * r_cut;
+            if (getenv("MAZE_LJ_WCA") != NULL && atoi(getenv("MAZE_LJ_WCA")) != 0) { alpha = 0.0; beta = epsilon; }   /* [WCA patch] */
 
             p->lj_params[0*np2 + inj] = sigma;
             p->lj_params[1*np2 + inj] = epsilon;
@@ -458,8 +459,9 @@ double particles_compute_forces_tf(particles *p) {
  * s0 per particle type (type order of species.csv). eps_w = kT(298.15 K) in Hartree unless
  * MAZE_WALL_EPS_HA is set. The walls are purely steric: the dielectric medium is not changed.
  * Uses the minimum-image z distance from zc, so the slab must sit away from the box edges. */
-static int wall_init = 0, wall_on = 0, wall_ntyp = 0;
+static int wall_init = 0, wall_on = 0, wall_ntyp = 0, wall_wca = 0, wall_1004 = 0;
 static double wall_zc, wall_H, wall_eps, wall_s0[16];
+static double w4_eps[16], w4_rho, w4_rc; static int w4_rep = 0;   /* [graphene patch 2026-11-24] Steele 10-4 walls */
 static void wall_setup(void) {
     wall_init = 1;
     const char *w = getenv("MAZE_WALL");
@@ -473,6 +475,27 @@ static void wall_setup(void) {
     for (int t = 0; t < wall_ntyp; t++) wall_s0[t] = v[t + 2] / bohr_A;
     const char *e = getenv("MAZE_WALL_EPS_HA");
     wall_eps = (e != NULL) ? atof(e) : 298.15 * 3.166811563e-6;
+    const char *wl = getenv("MAZE_WALL_LJ_KCAL");   /* [JC patch] WCA walls with eps (kcal/mol), sigma = s0 per type */
+    if (wl != NULL) { wall_wca = 1; wall_eps = atof(wl) / 627.5094740631; mpi_printf("[JC patch] WCA walls, eps=%g kcal/mol, sigma = s0\n", atof(wl)); }
+    /* [graphene patch 2026-11-24] MAZE_WALL_1004="eps_type0,eps_type1,..." (kcal/mol): smooth graphene-like walls (Steele 10-4, one sheet),
+     * U(s) = 2 pi rho eps sigma^2 [2/5 (sigma/s)^10 - (sigma/s)^4] - U(rc), sigma = s0 per type (MAZE_WALL), s < rc;
+     * rho = MAZE_WALL_RHO (A^-2, default 0.382 = graphene), rc = MAZE_WALL_RC (A, default 10). Same form as the LAMMPS wall/table of
+     * slit_dsl/explicit/eps_scan_graphene. */
+    const char *w4 = getenv("MAZE_WALL_1004");
+    if (w4 != NULL) {
+        int n4 = 0; char b4[512]; strncpy(b4, w4, 511); b4[511] = 0;
+        for (char *tok = strtok(b4, ","); tok != NULL && n4 < 16; tok = strtok(NULL, ",")) w4_eps[n4++] = atof(tok) / 627.5094740631;
+        if (n4 < wall_ntyp) { mpi_fprintf(stderr, "MAZE_WALL_1004 needs one eps per type (%d)\n", wall_ntyp); exit(1); }
+        const char *er = getenv("MAZE_WALL_RHO"), *ec = getenv("MAZE_WALL_RC");
+        w4_rho = (er ? atof(er) : 0.382) * bohr_A * bohr_A; w4_rc = (ec ? atof(ec) : 10.0) / bohr_A;
+        wall_1004 = 1; wall_wca = 0;
+        const char *rp = getenv("MAZE_WALL_1004_REP");   /* repulsive part only: cut at the minimum s = sigma, shifted by -U_min */
+        w4_rep = (rp != NULL && atoi(rp) != 0);
+        if (w4_rep) mpi_printf("[graphene patch] 10-4 walls: REPULSIVE part only (cut at s = sigma, shifted)\n");
+        mpi_printf("[graphene patch] Steele 10-4 walls: rho %g A^-2, rc %g A, sigma = s0, eps (kcal/mol) =", w4_rho / (bohr_A * bohr_A), w4_rc * bohr_A);
+        for (int t = 0; t < wall_ntyp; t++) mpi_printf(" %g", w4_eps[t] * 627.5094740631);
+        mpi_printf("\n");
+    }
     wall_on = 1;
     mpi_printf("[slit_dsl] soft walls: zc=%g A H=%g A eps=%g Ha, %d types\n", v[0], v[1], wall_eps, wall_ntyp);
 }
@@ -488,6 +511,29 @@ static double compute_wall_forces(particles *p, double *forces) {
         dz -= p->L * round(dz / p->L);
         const double s_top = wall_H - dz, s_bot = wall_H + dz;
         if (s_top <= 0.0 || s_bot <= 0.0) { mpi_fprintf(stderr, "MAZE_WALL: particle %d crossed a wall (dz=%g bohr)\n", i, dz); exit(1); }
+        if (wall_1004) {   // [graphene patch] Steele 10-4: U = c [0.4 (sg/s)^10 - (sg/s)^4] - U(rc), c = 2 pi rho eps sg^2
+            const double sg = wall_s0[t], c = 2.0 * M_PI * w4_rho * w4_eps[t] * sg * sg, ss[2] = {s_top, s_bot}, sn[2] = {-1.0, 1.0};
+            const double rcut = w4_rep ? sg : w4_rc;
+            const double urc = w4_rep ? c * (0.4 - 1.0) : c * (0.4 * pow(sg / w4_rc, 10) - pow(sg / w4_rc, 4));
+            for (int k = 0; k < 2; k++) {
+                if (ss[k] >= rcut) continue;
+                const double x4 = pow(sg / ss[k], 4), x10 = pow(sg / ss[k], 10);
+                U += c * (0.4 * x10 - x4) - urc;
+                const double dUds = c * (-4.0 * x10 + 4.0 * x4) / ss[k];
+                forces[3 * i + 2] += sn[k] * (-dUds);   // top: s = H - dz -> F_z = +dU/ds; bottom: s = H + dz -> F_z = -dU/ds
+            }
+            continue;
+        }
+        if (wall_wca) {   // [JC patch] WCA wall: U = 4e[(s0/s)^12 - (s0/s)^6] + e for s < 2^(1/6) s0 (LAMMPS fix wall/lj126, shifted)
+            const double sc = 1.122462048309373 * wall_s0[t], ss[2] = {s_top, s_bot}, sg[2] = {-1.0, 1.0};
+            for (int k = 0; k < 2; k++) {
+                if (ss[k] >= sc) continue;
+                const double r6 = pow(wall_s0[t] / ss[k], 6);
+                U += 4.0 * wall_eps * (r6 * r6 - r6) + wall_eps;
+                forces[3 * i + 2] += sg[k] * 4.0 * wall_eps * (12.0 * r6 * r6 - 6.0 * r6) / ss[k];
+            }
+            continue;
+        }
         const double ut = wall_eps * pow(wall_s0[t] / s_top, 48), ub = wall_eps * pow(wall_s0[t] / s_bot, 48);
         U += ut + ub;
         forces[3 * i + 2] += -48.0 * ut / s_top + 48.0 * ub / s_bot;  // -dU/dz
@@ -501,6 +547,7 @@ static double compute_wall_forces(particles *p, double *forces) {
  * M_z = sum_i q_i (z_i - zc), z_i minimum image from the slab centre zc (MAZE_WALL). Enabled by MAZE_SLAB_CORR=1,
  * eps_perp from MAZE_EPS_PERP. Added to the non-electrostatic forces/energy so that E_work = K + V_notelec - W_elec stays consistent. */
 int slab_eps_active(double *zc, double *H, double *eps_o);   // grid_general.c [slit_dsl patch 2026-10-14]
+void shell_forces(grid *g, particles *p, const double *phi, double *forces);   // grid_general.c [slit_dsl patch 2026-10-16]
 static double compute_slab_correction(particles *p, double *forces) {
     static int init = 0, on = 0; static double epp = 1.0;
     if (!init) {
@@ -534,17 +581,75 @@ static double compute_slab_correction(particles *p, double *forces) {
 }
 
 
+/* [slit_dsl patch 2026-10-14] one-body correction of the stress-tensor z force near the dielectric interface (MAZE_EPS_OUT):
+ * the integration volume clipped at the interface underestimates the image force in the last ~1.5 A. Env MAZE_ST_ZCORR =
+ * "file_type0,file_type1,..." with csv rows "z_A,dF_kT_A" (z = distance from zc toward the top interface, from static FD of
+ * the grid energy, tests/slab_eps/corr_table.py). Linear interpolation, constant below the first point, linear extrapolation
+ * from the last two points beyond the last one; antisymmetric in z - zc. The matching potential U = -int_0^|dz| dF is added
+ * to the energy so that E_work stays consistent. */
+#define ZC_MAXP 64
+static int zc_init = 0, zc_on = 0, zc_ntyp = 0, zc_n[16];
+static double zc_z[16][ZC_MAXP], zc_f[16][ZC_MAXP];
+static void zcorr_setup(void) {
+    zc_init = 1;
+    const char *e = getenv("MAZE_ST_ZCORR");
+    if (e == NULL) return;
+    char buf[2048]; strncpy(buf, e, 2047); buf[2047] = 0;
+    const double kT_Ha = 298.15 * 3.166811563e-6, bohr_A = 0.529177210903;
+    for (char *tok = strtok(buf, ","); tok != NULL && zc_ntyp < 16; tok = strtok(NULL, ",")) {
+        FILE *f = fopen(tok, "r");
+        if (f == NULL) { mpi_fprintf(stderr, "MAZE_ST_ZCORR: cannot open %s\n", tok); exit(1); }
+        char line[256]; int n = 0;
+        while (fgets(line, sizeof line, f) && n < ZC_MAXP) {
+            double z, df;
+            if (sscanf(line, "%lf,%lf", &z, &df) == 2) { zc_z[zc_ntyp][n] = z / bohr_A; zc_f[zc_ntyp][n] = df * kT_Ha * bohr_A; n++; }
+        }
+        fclose(f);
+        if (n < 2) { mpi_fprintf(stderr, "MAZE_ST_ZCORR: %s needs >= 2 rows\n", tok); exit(1); }
+        zc_n[zc_ntyp++] = n;
+    }
+    zc_on = 1;
+    mpi_printf("[slit_dsl] ST z-force correction ON, %d types\n", zc_ntyp);
+}
+static double zcorr_force(int t, double a) {   // a = |z - zc| in bohr, returns dF (Ha/bohr) toward +z for z > zc
+    const double *z = zc_z[t], *f = zc_f[t]; const int n = zc_n[t];
+    if (a <= z[0]) return f[0];
+    int k = 1; while (k < n - 1 && a > z[k]) k++;
+    return f[k - 1] + (f[k] - f[k - 1]) * (a - z[k - 1]) / (z[k] - z[k - 1]);
+}
+static double compute_zcorr_forces(particles *p, double *forces) {
+    if (!zc_init) zcorr_setup();
+    if (!zc_on) return 0.0;
+    if (!wall_init) wall_setup();
+    double U = 0.0;
+    for (int i = 0; i < p->n_p; i++) {
+        const int t = p->types[i];
+        if (t >= zc_ntyp) { mpi_fprintf(stderr, "MAZE_ST_ZCORR: no table for type %d\n", t); exit(1); }
+        double dz = p->pos[3 * i + 2] - wall_zc; dz -= p->L * round(dz / p->L);
+        const double a = fabs(dz), sg = dz >= 0.0 ? 1.0 : -1.0;
+        forces[3 * i + 2] += sg * zcorr_force(t, a);
+        const int m = 200; double u = 0.0, da = a / m;   // U(a) = -int_0^a dF (trapezoid)
+        for (int s = 0; s < m; s++) u -= 0.5 * (zcorr_force(t, s * da) + zcorr_force(t, (s + 1) * da)) * da;
+        U += u;
+    }
+    return U;
+}
+
 double particles_compute_forces_sc(particles *p) {
     double U = compute_sc_forces_pairwise(
         p->n_p, p->n_typ, p->L, p->types, p->pos,
         p->sc_params, p->r_cut, p->fcs_noel
     );
     U += compute_wall_forces(p, p->fcs_noel);
+    U += compute_zcorr_forces(p, p->fcs_noel);
     return U + compute_slab_correction(p, p->fcs_noel);
 }
 
-double particles_compute_forces_lj(particles *p) { 
-    return compute_lj_forces(p->n_p, p->L, p->pos, p->lj_params, p->r_cut, p->fcs_noel);
+double particles_compute_forces_lj(particles *p) {   /* [JC patch] + slit walls, zcorr, slab correction as in the SC path */
+    double U = compute_lj_forces(p->n_p, p->L, p->pos, p->lj_params, p->r_cut, p->fcs_noel);
+    U += compute_wall_forces(p, p->fcs_noel);
+    U += compute_zcorr_forces(p, p->fcs_noel);
+    return U + compute_slab_correction(p, p->fcs_noel);
 }
 
 double particles_compute_forces_sphere_pairwise_harmonic(particles *p) {
@@ -968,6 +1073,7 @@ double particles_compute_forces_pb_stress_tensor(particles *p, grid *g) {
         p->pos, p->solv_radii, p->fcs_elec,
         g->stress_tensor_bc_type == STRESS_TENSOR_BC_TYPE_PBC
     );
+    shell_forces(g, p, g->phi_n, p->fcs_elec);   // [slit_dsl patch 2026-10-16] hydrated-shell boundary forces (no-op without MAZE_SHELL)
 
     memset(p->fcs_db, 0, size * sizeof(double));
     memset(p->fcs_ib, 0, size * sizeof(double));

@@ -240,6 +240,20 @@ int semi_mg_setup(int s1, int s2, double *eps_x, double *eps_y, double *eps_z, d
         if (fl->size <= SEMI_COARSEST_POINTS) break;
         double str[3], smax = 0.0;
         for (int d = 0; d < 3; d++) { str[d] = mean_of(fl->e[d], fl->size); if (str[d] > smax) smax = str[d]; }
+        /* [slit_dsl patch 2026-11-25] MAZE_MG_SEMI_HZ=1: z coupling strength = column HARMONIC mean of the z faces (faces in series),
+         * averaged over the (x,y) columns, instead of the arithmetic mean. A layered eps(z) with a strong jump (e.g. bulk 71 slab +
+         * vacuum layers, Staerk form) has a large arithmetic mean but the same series stiffness as the equivalent uniform slab; with the
+         * arithmetic mean z was coarsened at level 0 across the 71:1 jump and the V-cycle diverged (NaN at the first MD step). */
+        if (getenv("MAZE_MG_SEMI_HZ") != NULL && atoi(getenv("MAZE_MG_SEMI_HZ")) != 0) {
+            const int *n = fl->n; double acc = 0.0;
+            for (int i = 0; i < n[0]; i++) for (int j = 0; j < n[1]; j++) {
+                double s = 0.0;
+                for (int k = 0; k < n[2]; k++) s += 1.0 / (fl->e[2][ID(n, i, j, k)] + 1e-300);
+                acc += n[2] / s;
+            }
+            str[2] = acc / ((double)n[0] * n[1]);
+            smax = 0.0; for (int d = 0; d < 3; d++) if (str[d] > smax) smax = str[d];
+        }
         int any = 0;
         for (int d = 0; d < 3; d++) {
             fl->c[d] = (str[d] >= 0.5 * smax && fl->n[d] % 2 == 0 && fl->n[d] >= 4) ? 2 : 1;
