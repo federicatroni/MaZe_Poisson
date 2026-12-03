@@ -221,7 +221,7 @@ class EpsMapBinaryOutputFile(FrameBinaryOutputFile):
     csv_class = csv_out.EpsMapCSVOutputFile
 
     def get_arrays(self, iter: int, solver) -> dict:
-        maps = [np.empty((solver.N, solver.N, solver.N), dtype=np.float64) for _ in range(3)]
+        maps = [np.empty((solver.N, solver.N, solver.N_z), dtype=np.float64) for _ in range(3)]
         capi.get_eps_map(*maps)
         return {k: m.astype(self.float_dtype) for k, m in zip(('eps_x', 'eps_y', 'eps_z'), maps)}
 

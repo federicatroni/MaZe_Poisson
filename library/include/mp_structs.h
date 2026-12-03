@@ -54,6 +54,12 @@
 #define STRESS_TENSOR_BC_TYPE_DBC 0
 #define STRESS_TENSOR_BC_TYPE_PBC 1
 
+/* [z-box patch 2026-12] boundary condition of the PB operator along z (env MAZE_Z_BC = pbc | dirichlet | neumann) */
+#define Z_BC_PBC 0
+#define Z_BC_DIRICHLET 1
+#define Z_BC_NEUMANN 2
+int grid_z_bc(void);
+
 // Struct typedefs
 typedef struct grid grid;
 typedef struct particles particles;

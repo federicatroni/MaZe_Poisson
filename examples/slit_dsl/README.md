@@ -66,3 +66,19 @@ MAZE_ST_WALL=1 MAZE_MG_SEMI=1 MAZE_TOL=1e-5 MAZE_DT=2 MAZE_OUT_FORMAT=bin MAZE_S
 MAZE_EPS_INT=1.0 MAZE_POT=LJ_WCA MAZE_WALL_S0=1.914,4.684 MAZE_WALL_1004=0.0937,0.0937 MAZE_WALL_1004_REP=1 \
 OMP_NUM_THREADS=4 python3 run_slit_slab.py point start.csv outdir 150000 3.24 40 0.5 1 5 9601
 ```
+
+## Shorter box along z and non-periodic z boundaries (2026-12)
+The grid can have a different number of nodes along z (same spacing h): box L x L x Lz, slit centred at Lz/2.
+| variable | meaning |
+|---|---|
+| `N_z` or `L_z_ang` (grid_setting), `MAZE_LZ` (driver, A) | box length along z; default L (cubic). The start file must already be in the new box (z centred at Lz/2) |
+| `MAZE_Z_BC=pbc` (default) | periodic in z, as before; keep `MAZE_SLAB_CORR=1` |
+| `MAZE_Z_BC=dirichlet` | phi = 0 on node plane k = 0 (grounded plane, penalty k2 = 1e8 there). k = 0 mode as in the periodic case: keep `MAZE_SLAB_CORR=1` |
+| `MAZE_Z_BC=neumann` | eps_z = 0 on the edge that closes the period (insulating faces, D_z = 0): k = 0 mode of the isolated slab, exact also with cavities; the library skips `MAZE_SLAB_CORR` |
+
+Supported for nz != n: MAZE-MULTIGRID with `MAZE_MG_SEMI=1`, eps_map SPHERE, STRESS_TENSOR forces (PBC), CIC, one MPI rank
+(other combinations, `MAZE_ELECTRODE` and `MAZE_SHELL` stop with an error). With nz != n or z BC != pbc the initial field is solved
+with the multigrid (the plain CG would be slow with the Dirichlet penalty).
+Check: `tests/slit_zbox/zbox_compare.py` (phi, forces, energies and time per step vs the cubic periodic box); reference results in
+`tests/slit_zbox/results/`. For the 10.05 A graphene slit (PM, eps_perp 3.24, eps_out 1 or 4) Lz = 20 A gives phi and forces within
+~1e-3 of the 40 A box at 1.7-1.85x speed; Dirichlet and Neumann deviate with opposite signs (images of opposite sign).

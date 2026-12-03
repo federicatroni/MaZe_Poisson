@@ -125,7 +125,11 @@ grid * grid_init(int n, double L, double h, double tol, double eps, double eps_i
     new->update_charges = NULL;
     new->update_eps_and_k2 = NULL;
     
+    if (grid_zdim_active() && (grid_type != GRID_TYPE_MAZE_MGRID || get_size() != 1)) {
+        mpi_fprintf(stderr, "nz != n: only the MAZE-MULTIGRID solver on a single MPI rank is supported\n"); exit(1);
+    }
     init_func(new);
+    if (grid_zdim_active()) mpi_printf("[z-box] grid %d x %d x %d, Lz = %g A\n", n, n, grid_zdim(n), grid_Lz(L) * 0.529177210903);
 
     new->tol = tol;
     new->n_iters = 0;
@@ -167,8 +171,15 @@ void grid_pb_init(
     // Only `grid_update_eps_and_k2_sphere` fills the owner map. Leaving it at
     // ST_OWNER_NONE makes the stress-tensor forces ignore it for the other
     // dielectric maps, which keeps their behaviour unchanged.
-    memset(grid->st_owner - (long)n * n, 0xFF,
-           (size_t)(n_local + 2) * (size_t)n * (size_t)n * sizeof(unsigned int));
+    memset(grid->st_owner - grid_plane(n), 0xFF,
+           (size_t)(n_local + 2) * (size_t)grid_plane(n) * sizeof(unsigned int));
+    if (grid_zdim_active() && !(eps_map_type == EPS_MAP_TYPE_SPHERE && pb_force_type == PB_FORCE_TYPE_STRESS_TENSOR
+                                && stress_tensor_bc_type == STRESS_TENSOR_BC_TYPE_PBC)) {
+        mpi_fprintf(stderr, "nz != n: only eps_map SPHERE + STRESS_TENSOR forces (PBC) are supported\n"); exit(1);
+    }
+    if (grid_z_bc() != Z_BC_PBC && eps_map_type != EPS_MAP_TYPE_SPHERE) {
+        mpi_fprintf(stderr, "MAZE_Z_BC != pbc: only eps_map SPHERE is supported\n"); exit(1);
+    }
 }
 
 void grid_pb_free(grid *grid) {
@@ -542,6 +553,7 @@ static void electrode_setup(void) {
     el_init = 1;
     const char *e = getenv("MAZE_ELECTRODE");
     if (e == NULL) return;
+    if (grid_zdim_active() || grid_z_bc() != Z_BC_PBC) { mpi_fprintf(stderr, "MAZE_ELECTRODE: not supported with nz != n or MAZE_Z_BC != pbc\n"); exit(1); }
     const double bohr_A = 0.529177210903, Ha_V = 27.211386245988;
     double t, l, pt, pb;
     if (sscanf(e, "%lf,%lf,%lf,%lf", &t, &l, &pt, &pb) != 4) { mpi_fprintf(stderr, "MAZE_ELECTRODE: need t,lTF,psi_top,psi_bot\n"); exit(1); }
@@ -608,6 +620,42 @@ void electrode_record(grid *g) {
     }
     el_calls++;
 }
+/* [z-box patch 2026-12] boundary condition of the PB operator along z, env MAZE_Z_BC:
+ *   pbc (default)  periodic, as before;
+ *   neumann        insulating box faces: the z edge that closes the period (plane nz-1 -> plane 0) gets eps = 0, so D_z = 0 there.
+ *                  For a neutral slab the k = 0 mode is then exactly that of the isolated slab: no slab correction (MAZE_SLAB_CORR is ignored);
+ *   dirichlet      grounded metal plane: phi = 0 on node plane k = 0 (penalty k2 = Z_BC_PENALTY on that plane, as the Thomas-Fermi
+ *                  electrodes). The k = 0 mode is then the periodic (tinfoil) one: keep the slab correction.
+ * Plane k = 0 / the closing edge must stay far from the ions (slab centred at Lz/2). */
+#define Z_BC_PENALTY 1e8
+int grid_z_bc(void) {
+    static int bc = -1;
+    if (bc < 0) {
+        const char *e = getenv("MAZE_Z_BC");
+        bc = Z_BC_PBC;
+        if (e != NULL && e[0] != 0) {
+            if (strcmp(e, "pbc") == 0) bc = Z_BC_PBC;
+            else if (strcmp(e, "dirichlet") == 0) bc = Z_BC_DIRICHLET;
+            else if (strcmp(e, "neumann") == 0) bc = Z_BC_NEUMANN;
+            else { mpi_fprintf(stderr, "MAZE_Z_BC must be pbc, dirichlet or neumann (got '%s')\n", e); exit(1); }
+        }
+        if (bc != Z_BC_PBC) mpi_printf("[z-box] z boundary condition: %s\n", bc == Z_BC_DIRICHLET ? "Dirichlet (phi = 0 on plane k = 0)" : "Neumann (eps_z = 0 on the closing edge)");
+    }
+    return bc;
+}
+static void z_bc_apply(grid *g) {
+    const int bc = grid_z_bc();
+    if (bc == Z_BC_PBC) return;
+    const int n = g->n, nz = grid_zdim(n);
+    const long ncol = (long)g->n_local * n;
+    #pragma omp parallel for schedule(static)
+    for (long c = 0; c < ncol; c++) {
+        if (bc == Z_BC_NEUMANN) g->eps_z[c * nz + (nz - 1)] = 0.0;
+        else g->k2[c * nz] = Z_BC_PENALTY;
+    }
+    mpi_grid_exchange_bot_top(g->eps_z, g->n_local, n);
+}
+
 /* [st wall patch 2026-10-31] MAZE_ST_WALL=1 (dielectric slab, sharp interface, no electrodes): the stress-tensor control volume of
  * an ion that reaches the interface is closed INSIDE the barrier (first node plane beyond the interface, same columns as the
  * owned interface-plane nodes) and the force of the enclosed interface patch is subtracted in forces.c (validated in Python:
@@ -663,6 +711,7 @@ static int shell_setup(void) {
     if (!shell_init) {
         shell_init = 1;
         const char *sh = getenv("MAZE_SHELL"); if (sh == NULL) return 0;
+        if (grid_zdim_active()) { mpi_fprintf(stderr, "MAZE_SHELL: not supported with nz != n\n"); exit(1); }
         const double bohr_A = 0.529177210903; char buf[256]; strncpy(buf, sh, 255); buf[255] = 0;
         for (char *tok = strtok(buf, ","); tok != NULL && shell_ns < 16; tok = strtok(NULL, ",")) shell_Rs[shell_ns++] = atof(tok) / bohr_A;
         const char *w = getenv("MAZE_SHELL_W"); shell_w = (w != NULL ? atof(w) : 1.0) / bohr_A;
@@ -730,6 +779,9 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
     const double h    = g->h;
     const long size   = g->size;
     const double L    = g->L;
+    const int nz      = grid_zdim(n);   /* [z-box patch] nodes along z (= n for a cubic grid) */
+    const double Lz   = grid_Lz(L);
+    const long nn_z   = (long)n * nz;
 
     const double eps_s = g->eps_s;
     const double eps_perp = g->eps_perp;  // [slit_dsl patch] uniaxial background on z edges
@@ -742,8 +794,8 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
     double       *k2     = g->k2;
     unsigned int *region = g->region;
     unsigned int *owner  = g->st_owner;
-    double *slx = (double *)malloc((size_t)n * sizeof(double)), *slz = (double *)malloc((size_t)n * sizeof(double));
-    slab_eps_layers(n, h, L, eps_s, eps_perp, slx, slz);   // [slit_dsl patch] per-layer solvent eps
+    double *slx = (double *)malloc((size_t)nz * sizeof(double)), *slz = (double *)malloc((size_t)nz * sizeof(double));
+    slab_eps_layers(nz, h, Lz, eps_s, eps_perp, slx, slz);   // [slit_dsl patch] per-layer solvent eps
     /* [slit_dsl patch 2026-10-16] with MAZE_SHELL every cavity-touched edge lies inside its own ion's S = 1 shell (Rs - w/2 > R + h),
      * so the cavity is mixed with the bulk slit medium, not the fixed background: cavity + shell move rigidly with the ion. */
     const int shon = shell_setup();
@@ -786,14 +838,14 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
             const int j = (int)(line % n);
             const double x = (i + n_start) * h;
             const double y = j * h;
-            const long base = line * n;
-            double fx[n], fy[n], fz[n];
+            const long base = line * nz;
+            double fx[nz], fy[nz], fz[nz];
 
-            sphere_line_eval_cand(p, x, y, h, L, n,
+            sphere_line_eval_cand(p, x, y, h, L, nz,
                 line_cand + line_off[line], line_off[line + 1] - line_off[line],
                 region + base, fx, fy, fz);
 
-            for (int k = 0; k < n; k++) {
+            for (int k = 0; k < nz; k++) {
                 const long idx = base + k;
                 k2[idx] = region[idx] ? 0.0 : kbar2;
                 eps_x[idx] = eps_mix_eval(eps_m, OUTX(k, fx[k]), fx[k]);
@@ -809,9 +861,9 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
 
     #pragma omp parallel for schedule(static) reduction(+:region_inside,region_outside)
     for (long idx = 0; idx < size; idx++) {
-        int k = idx % n;
-        int j = (idx / n) % n;
-        int i = idx / (n * n);
+        int k = idx % nz;
+        int j = (idx / nz) % n;
+        int i = idx / nn_z;
 
         double x = (i + n_start) * h;
         double y = j * h;
@@ -838,9 +890,9 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
 
     #pragma omp parallel for schedule(static)
     for (long idx = 0; idx < size; idx++) {
-        int k = idx % n;
-        int j = (idx / n) % n;
-        int i = idx / (n * n);
+        int k = idx % nz;
+        int j = (idx / nz) % n;
+        int i = idx / nn_z;
 
         double x1 = (i + n_start) * h;
         double y1 = j * h;
@@ -860,7 +912,7 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
         }
 
         /* Edge X */
-        long idx_px = idx + (long)n * n;
+        long idx_px = idx + nn_z;
         if (region[idx] != region[idx_px]) {
             double frac = sphere_edge_fraction(p, x1, y1, z1, h, 0, L);
             eps_x[idx] = eps_mix_eval(eps_m, slx[k], frac);
@@ -869,7 +921,7 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
         }
 
         /* Edge Y */
-        long idx_py = (j == n - 1) ? idx - (long)(n - 1) * n : idx + n;
+        long idx_py = (j == n - 1) ? idx - (long)(n - 1) * nz : idx + nz;
         if (region[idx] != region[idx_py]) {
             double frac = sphere_edge_fraction(p, x1, y1, z1, h, 1, L);
             eps_y[idx] = eps_mix_eval(eps_m, slx[k], frac);
@@ -878,7 +930,7 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
         }
 
         /* Edge Z */
-        long idx_pz = (k == n - 1) ? idx - (n - 1) : idx + 1;
+        long idx_pz = (k == nz - 1) ? idx - (nz - 1) : idx + 1;
         if (region[idx] != region[idx_pz]) {
             double frac = sphere_edge_fraction(p, x1, y1, z1, h, 2, L);
             eps_z[idx] = eps_mix_eval(eps_m, slz[k], frac);
@@ -900,7 +952,7 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
         if (nc != NULL && atoi(nc) != 0) {
             #pragma omp parallel for schedule(static)
             for (long idx = 0; idx < size; idx++) {
-                const int kk = idx % n;
+                const int kk = idx % nz;
                 eps_x[idx] = slx[kk]; eps_y[idx] = slx[kk]; eps_z[idx] = slz[kk];
                 region[idx] = 0u; k2[idx] = kbar2;
             }
@@ -918,7 +970,7 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
         }
         #pragma omp parallel for schedule(static)
         for (long idx = 0; idx < size; idx++) {
-            const int kk = idx % n;
+            const int kk = idx % nz;
             shell_mask[3*idx+0] = (eps_x[idx] == slx[kk]); shell_mask[3*idx+1] = (eps_y[idx] == slx[kk]); shell_mask[3*idx+2] = (eps_z[idx] == slz[kk]);
         }
         for (int q = 0; q < p->n_p; q++) {
@@ -992,13 +1044,13 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
                     if (di * di + dj * dj + dk * dk >= R2q) continue;
                     int ii_g = pbc_grid_index(iq_g + di, n);
                     int jj   = pbc_grid_index(jq + dj, n);
-                    int kk   = pbc_grid_index(kq + dk, n);
+                    int kk   = pbc_grid_index(kq + dk, nz);
                     int ii   = ii_g - n_start;
                     if (ii < 0 || ii >= n_local) continue;
-                    long idx = (long)kk + (long)jj * n + (long)ii * (long)n * n;
+                    long idx = (long)kk + (long)jj * nz + (long)ii * nn_z;
                     if (region[idx] == 0) region[idx] = 2u;
                     if (slab_on && slab_prof_n == 0) {   // [slit_dsl patch] control volumes stop below the dielectric interface (closed surface in the slab medium)
-                        double dzs = kk * h - slab_zc0; dzs -= L * round(dzs / L);
+                        double dzs = kk * h - slab_zc0; dzs -= Lz * round(dzs / Lz);
                         if (st_wall_on) { if (fabs(dzs) > slab_H0 + 1e-6 * h) continue; }   // [st wall patch] interface plane allowed
                         else if (fabs(dzs) > slab_H0 - 1e-6 * h) continue;
                     }
@@ -1006,10 +1058,10 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
                     // Minimum-image distance between the node and the particle
                     double dx = ii_g * h - p->pos[q * 3 + 0];
                     double dy = jj   * h - p->pos[q * 3 + 1];
-                    double dz = kk   * h - p->pos[q * 3 + 2];
+                    double dz = kk   * h - p->pos[q * 3 + 2];   /* [z-box patch] min image with Lz below */
                     dx -= L * round(dx / L);
                     dy -= L * round(dy / L);
-                    dz -= L * round(dz / L);
+                    dz -= Lz * round(dz / Lz);
                     double d2 = dx * dx + dy * dy + dz * dz;
                     double surface_distance = sqrt(d2) - p->solv_radii[q];
 
@@ -1025,12 +1077,12 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
     if (st_wall_on && !electrode_active() && slab_on && slab_prof_n == 0) {
         /* [st wall patch] first barrier plane: owned by the owner of the interface-plane node of the same column, so the
          * enclosed interface patch is exactly the owned interface cross-section and the bottom (top) face lies at z_if -+ 1.5 h */
-        for (int kk = 0; kk < n; kk++) {
-            double dzs = kk * h - slab_zc0; dzs -= L * round(dzs / L);
+        for (int kk = 0; kk < nz; kk++) {
+            double dzs = kk * h - slab_zc0; dzs -= Lz * round(dzs / Lz);
             if (fabs(fabs(dzs) - slab_H0) > 1e-6 * h) continue;          // interface plane
-            const int ko = pbc_grid_index(kk + (dzs > 0 ? 1 : -1), n);  // first plane in the barrier
+            const int ko = pbc_grid_index(kk + (dzs > 0 ? 1 : -1), nz);  // first plane in the barrier
             for (int ii = 0; ii < n_local; ii++) for (int jj = 0; jj < n; jj++) {
-                const long ia = (long)kk + (long)jj * n + (long)ii * (long)n * n, ib = (long)ko + (long)jj * n + (long)ii * (long)n * n;
+                const long ia = (long)kk + (long)jj * nz + (long)ii * nn_z, ib = (long)ko + (long)jj * nz + (long)ii * nn_z;
                 owner[ib] = owner[ia];
             }
         }
@@ -1044,6 +1096,7 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
     // [0, size), so the ghosts would otherwise stay stale from the second call on.
     mpi_grid_exchange_bot_top_uint(owner, n_local, n);
     electrode_apply_k2(g);   /* [electrode patch] */
+    z_bc_apply(g);           /* [z-box patch] Dirichlet / Neumann plane along z */
 }
 
 void grid_update_eps_and_k2(grid *g, particles *p) {

@@ -27,7 +27,7 @@ Allows in-place computation by having either:
 */
 int conj_grad(double *b, double *x0, double *x, double tol, int size1, int size2) {
     long int i;
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
     long int n3 = size1 * n2;
     long int limit = n2;
     long int iter = 0, res = -1;
@@ -106,7 +106,7 @@ int conj_grad_precond(
     void (*apply)(double *, double *, int, int, int)
 ) {
     long int i;
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
     long int n3 = size1 * n2;
     long int limit = n2;
     long int iter = 0, res = -1;
@@ -171,7 +171,7 @@ EXTERN_C int conj_grad_pb(
     double *eps_x, double *eps_y, double *eps_z, double *k2_screen
 ) {
     long int i;
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
     long int n3 = size1 * n2;
     long int limit = n2;
     long int iter = 0, res = -1;

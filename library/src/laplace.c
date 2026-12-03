@@ -83,7 +83,7 @@ EXTERN_C void laplace_filter_pb(
     long int i0, i1, i2;
     long int j0, j1, j2;
     long int k1, k2;
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
 
     long int idx0, idx_x, idx_y, idx_z;
 
@@ -93,15 +93,12 @@ EXTERN_C void laplace_filter_pb(
     }
 
     // Precompute neighbor indices for periodic BCs in j and k
+    const int nz = grid_zdim(size2);   /* [z-box patch] row length along z */
     int jprev[size2];
     int jnext[size2];
-    int kprev[size2];
-    int knext[size2];
     for (int t = 0; t < size2; ++t) {
-        kprev[t] = ((t - 1 + size2 ) % size2);
-        knext[t] = ((t + 1      ) % size2);
-        jprev[t] = kprev[t] * size2;
-        jnext[t] = knext[t] * size2;
+        jprev[t] = ((t - 1 + size2) % size2) * nz;
+        jnext[t] = ((t + 1) % size2) * nz;
     }
 
     // Exchange the top and bottom slices
@@ -114,10 +111,10 @@ EXTERN_C void laplace_filter_pb(
     for (i = 0; i < size1; i++) {
         const long ii0 = i * n2;
         for (j = 0; j < size2; j++) {
-            const long c = ii0 + j * size2;
+            const long c = ii0 + j * nz;
             pb_stencil_row(
                 u, eps_x, eps_y, eps_z, k2_screen,
-                c, c + n2, c - n2, ii0 + jnext[j], ii0 + jprev[j], size2, u_new + c
+                c, c + n2, c - n2, ii0 + jnext[j], ii0 + jprev[j], nz, u_new + c
             );
         }
     }
@@ -133,7 +130,7 @@ EXTERN_C void laplace_filter_pb_residual(
     double *u, double *rhs, double *out, double *norm, int size1, int size2,
     double *eps_x, double *eps_y, double *eps_z, double *k2_screen
 ) {
-    const long int n2 = (long int)size2 * size2;
+    const long int n2 = grid_plane(size2);
     double max_val = 0.0;
 
     if (u == out) {
@@ -141,15 +138,12 @@ EXTERN_C void laplace_filter_pb_residual(
         exit(1);
     }
 
+    const int nz = grid_zdim(size2);   /* [z-box patch] row length along z */
     int jprev[size2];
     int jnext[size2];
-    int kprev[size2];
-    int knext[size2];
     for (int t = 0; t < size2; ++t) {
-        kprev[t] = ((t - 1 + size2 ) % size2);
-        knext[t] = ((t + 1      ) % size2);
-        jprev[t] = kprev[t] * size2;
-        jnext[t] = knext[t] * size2;
+        jprev[t] = ((t - 1 + size2) % size2) * nz;
+        jnext[t] = ((t + 1) % size2) * nz;
     }
 
     mpi_grid_exchange_bot_top(u, size1, size2);
@@ -160,14 +154,14 @@ EXTERN_C void laplace_filter_pb_residual(
     #pragma omp parallel for if((long int)size1 * n2 >= 40000) reduction(max:max_val)
     for (long int i = 0; i < size1; i++) {
         const long int i0 = i * n2;
-        double row[size2];
+        double row[nz];
         for (long int j = 0; j < size2; j++) {
-            const long c = i0 + j * size2;
+            const long c = i0 + j * nz;
             pb_stencil_row(
                 u, eps_x, eps_y, eps_z, k2_screen,
-                c, c + n2, c - n2, i0 + jnext[j], i0 + jprev[j], size2, row
+                c, c + n2, c - n2, i0 + jnext[j], i0 + jprev[j], nz, row
             );
-            for (long int k = 0; k < size2; k++) {
+            for (long int k = 0; k < nz; k++) {
                 double d = row[k] - rhs[c + k];
                 if (out != NULL) out[c + k] = -d;
                 if (norm != NULL) {

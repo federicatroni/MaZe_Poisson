@@ -75,6 +75,8 @@ class GridSetting(BaseFileInput):
     N_p: int
     L: float
     h: float = None
+    N_z: int = None  # [z-box] grid nodes along z (same h); default N (cubic). Or give L_z (L_z_ang)
+    L_z: float = None
     eps_s: float = 1.0  # Relative permittivity of the solvent (vacuum by default)
     eps_int: float = 1.0  # Relative permittivity inside the solute
 
@@ -99,6 +101,11 @@ class GridSetting(BaseFileInput):
             self.h = self.L / self.N
         elif self.N * self.h != self.L:
             raise ValueError("N * h must equal L. Check your values.")
+        if self.N_z is None:
+            self.N_z = self.N if self.L_z is None else int(round(self.L_z / self.h))
+        if self.L_z is not None and abs(self.N_z * self.h - self.L_z) > 1e-9 * self.L_z:
+            raise ValueError("N_z * h must equal L_z. Check your values.")
+        self.L_z = self.N_z * self.h
 
 @dataclass(kw_only=True)
 class MDVariables(BaseFileInput):

@@ -2,7 +2,7 @@
 Solvent eps = diag(eps_par, eps_par, eps_perp) only inside |z - L/2| <= H (H = MAZE_SLIT_H, default 5 A), eps = MAZE_EPS_OUT (default 1) outside.
 model = cav (dielectric cavities, eps_int = 2, radii MAZE_RADII, default 1.5,3.0 A) | point (MAZE_NO_CAVITY=1, radii only set the ST balls).
 Usage: run_slit_slab.py model start.csv outdir N_steps [eps_perp=2.1] [L=40] [h=0.5] [thermostat=0] [stride=1] [seed]
-Env: MAZE_EPS_PAR (default 59.2), MAZE_EPS_INT (default 2), MAZE_POT (SC | LJ_WCA | LJ_JC), MAZE_WALL_S0, MAZE_SLIT_H, MAZE_RADII, MAZE_SC_D (hard15 recommended), MAZE_TOL (default 1e-7), MAZE_DT (fs, default 0.5),
+Env: MAZE_LZ (box length along z, default L), MAZE_EPS_PAR (default 59.2), MAZE_EPS_INT (default 2), MAZE_POT (SC | LJ_WCA | LJ_JC), MAZE_WALL_S0, MAZE_SLIT_H, MAZE_RADII, MAZE_SC_D (hard15 recommended), MAZE_TOL (default 1e-7), MAZE_DT (fs, default 0.5),
 MAZE_OUT_FORMAT (csv | bin, default csv), MAZE_BIN_PRECISION (float32 | float64, default float32).
 Walls: MAZE_WALL = L/2,H,0.98833*R+,0.98833*R- (types P,M), purely steric. See README.md for the C-library variables."""
 import os, sys, numpy as np
@@ -14,9 +14,12 @@ if len(sys.argv) > 10: np.random.seed(int(sys.argv[10]))
 os.makedirs(outdir, exist_ok=True)
 os.environ['MAZE_EPS_PERP'] = str(eperp)
 RP, RM = map(float, os.environ.get('MAZE_RADII', '1.5,3.0').split(','))
-os.environ['MAZE_WALL'] = f"{L/2},{os.environ.get('MAZE_SLIT_H', '5.0')},{0.98833*RP:.4f},{0.98833*RM:.4f}"
+# MAZE_LZ (A): box length along z (default L), slit centred at Lz/2; the start file must already be in that box.
+# MAZE_Z_BC = pbc | dirichlet | neumann (library): z boundary of the PB operator; neumann needs no slab correction (skipped by the library).
+Lz = float(os.environ.get('MAZE_LZ', L))
+os.environ['MAZE_WALL'] = f"{Lz/2},{os.environ.get('MAZE_SLIT_H', '5.0')},{0.98833*RP:.4f},{0.98833*RM:.4f}"
 # MAZE_WALL_S0="s0P,s0M" overrides the wall s0 (A), e.g. for WCA (MAZE_WALL_LJ_KCAL) or Steele 10-4 (MAZE_WALL_1004) walls
-if os.environ.get('MAZE_WALL_S0'): os.environ['MAZE_WALL'] = f"{L/2},{os.environ.get('MAZE_SLIT_H', '5.0')},{os.environ['MAZE_WALL_S0']}"
+if os.environ.get('MAZE_WALL_S0'): os.environ['MAZE_WALL'] = f"{Lz/2},{os.environ.get('MAZE_SLIT_H', '5.0')},{os.environ['MAZE_WALL_S0']}"
 os.environ.setdefault('MAZE_SLAB_CORR', '1')   # Yeh-Berkowitz slab correction with the slab eps_z (see README.md)
 os.environ.setdefault('MAZE_EPS_OUT', '1')
 os.environ.setdefault('MAZE_ST_WALL', '1')     # exact closure of the ST control volume at the dielectric interface
@@ -44,7 +47,10 @@ if os.environ.get('MAZE_POT') == 'LJ_JC':
     K = 4.184; pot, pfile = 'LJ', f'{outdir}/lj.csv'
     with open(pfile, 'w') as f: f.write(f"type1,type2,sigma,epsilon\nP,P,2.1595,{0.3526418*K}\nP,M,3.4950,{0.06715*K}\nM,M,4.8305,{0.0127850*K}\n")
 n_p = sum(1 for _ in open(start)) - 1
-d = {'grid_setting': dict(N=int(round(L/h)), N_p=n_p, L_ang=L, eps_s=epar, eps_int=float(os.environ.get('MAZE_EPS_INT', '2.0')), N_typs=2, particles_file=f'{outdir}/species.csv',
+_z = np.genfromtxt(start, delimiter=',', names=True, dtype=None, encoding=None)['z']
+if np.any(np.abs(_z - Lz / 2) >= float(os.environ.get('MAZE_SLIT_H', '5.0'))):
+    sys.exit(f"start file: ions outside the slit |z - Lz/2| < H (Lz = {Lz} A): shift the configuration to the new box")
+d = {'grid_setting': dict(N=int(round(L/h)), N_p=n_p, L_ang=L, L_z_ang=Lz, eps_s=epar, eps_int=float(os.environ.get('MAZE_EPS_INT', '2.0')), N_typs=2, particles_file=f'{outdir}/species.csv',
                           input_file=start, I=0.0, w_ang=0.0),
      'output_settings': dict(path=f'{outdir}/', print_energy=True, print_solute=True, print_temperature=True, stride=stride, flushstride=10,
                              format=os.environ.get('MAZE_OUT_FORMAT', 'csv'), bin_precision=os.environ.get('MAZE_BIN_PRECISION', 'float32')),

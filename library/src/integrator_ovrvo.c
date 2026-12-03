@@ -108,6 +108,7 @@ void r_block(integrator *integrator, particles *p) {
     double *vel = p->vel;
     int *types = p->types;
     double L = p->L;
+    const double Lz = grid_Lz(L);   /* [z-box patch] */
 
     long int ni;
     double app;
@@ -119,10 +120,11 @@ void r_block(integrator *integrator, particles *p) {
         ni = i * 3;
         for (int j = 0; j < 3; j++) {
             app = pos[ni + j] + c2 * dt * vel[ni + j];
+            const double Lj = (j == 2) ? Lz : L;
             if (app < 0) {
-                pos[ni + j] = app + L;
-            } else if (app >= L) {
-                pos[ni + j] = app - L;
+                pos[ni + j] = app + Lj;
+            } else if (app >= Lj) {
+                pos[ni + j] = app - Lj;
             } else {
                 pos[ni + j] = app;
             }

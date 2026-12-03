@@ -41,7 +41,7 @@ EXTERN_C int verlet_poisson(
     int iter_conv;
 
     long int i;
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
     long int n3 = size1 * n2;
 
     double app;
@@ -96,7 +96,7 @@ EXTERN_C int verlet_poisson_multigrid(
     int iter_conv = 0;
 
     long int i;
-    long int n3 = size1 * size2 * size2;
+    long int n3 = (long int)size1 * grid_plane(size2);
 
     double app, constant;
     double *tmp = (double*)malloc(n3 * sizeof(double));
@@ -161,7 +161,7 @@ EXTERN_C int verlet_poisson_pb(
     int iter_conv;
 
     long int i;
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
     long int n3 = size1 * n2;
 
     double app;
@@ -204,7 +204,7 @@ static int solve_pb_multigrid_correction(
     int size1, int size2,
     double *eps_x, double *eps_y, double *eps_z, double *k2_screen
 ) {
-    const long int n3 = (long int)size1 * size2 * size2;
+    const long int n3 = (long int)size1 * grid_plane(size2);
 
     /* [slit_dsl patch] MAZE_MG_SEMI=1: replace the standard V-cycle by the semi-coarsening V-cycle
      * (multigrid_semi.c). Same fine operator, rhs and stopping test; single MPI rank only. */
@@ -276,6 +276,20 @@ static int solve_pb_multigrid_correction(
 }
 
 
+/* [z-box patch 2026-12] solve A_pb x = rhs from x = 0 with the multigrid used in the MD steps (initial field for nz != n
+ * or MAZE_Z_BC != pbc, where the plain CG of the cubic periodic case would be slow: Dirichlet penalty, aspect ratio). */
+EXTERN_C int pb_multigrid_solve(
+    double tol, double *rhs, double *x, int size1, int size2,
+    double *eps_x, double *eps_y, double *eps_z, double *k2_screen
+) {
+    const long int n3 = (long int)size1 * grid_plane(size2);
+    double *res = mpi_grid_allocate(size1, size2);
+    memset(x, 0, n3 * sizeof(double));
+    const int it = solve_pb_multigrid_correction(tol, rhs, x, res, size1, size2, eps_x, eps_y, eps_z, k2_screen);
+    mpi_grid_free(res, size2);
+    return it;
+}
+
 /*
 Apply the MaZe Verlet update and PB constraint.  When zero_mode is true, a
 failed solve is retried after removing the constant gauge component from the
@@ -287,7 +301,7 @@ EXTERN_C int verlet_pb_multigrid_with_retry(
     int zero_mode
 ) {
     long int i;
-    long int n3 = (long int)size1 * size2 * size2;
+    long int n3 = (long int)size1 * grid_plane(size2);
 
     double app;
     double *tmp = (double*)malloc(n3 * sizeof(double));
@@ -320,7 +334,7 @@ EXTERN_C int verlet_pb_multigrid_with_retry(
          * retry the same constraint from a clean y guess.  A converged y is
          * never altered by this recovery path.
          */
-        const long int global_size = (long int)size2 * size2 * size2;
+        const long int global_size = (long int)size2 * grid_plane(size2);
         remove_global_mean(phi, n3, global_size);
         remove_global_mean(phi_prev, n3, global_size);
         memset(y, 0, n3 * sizeof(double));
@@ -390,7 +404,7 @@ EXTERN_C int verlet_pb_multigrid_eps_field(
     int iter_conv = 0;
 
     long int i;
-    long int n3 = (long int)size1 * size2 * size2;
+    long int n3 = (long int)size1 * grid_plane(size2);
 
     double app, constant;
     double *tmp = (double*)malloc(n3 * sizeof(double));

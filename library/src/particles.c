@@ -369,7 +369,7 @@ void particles_update_nearest_neighbors_cic(particles *p) {
 
         nip = (ni + 1) % n;
         njp = (nj + 1) % n;
-        nkp = (nk + 1) % n;
+        nkp = (nk + 1) % grid_zdim(n);   /* [z-box patch] */
 
         for (int j = 0; j < 24; j += 3) {
             neighbors[i1 + j + 0] = ni;
@@ -423,7 +423,7 @@ void particles_update_nearest_neighbors_spline(particles *p) {
             for (int b=-1; b <= 2; b++) {
                 njp = (nj + b + n) % n;
                 for (int c=-1; c <= 2; c++) {
-                    nkp = (nk + c + n) % n;
+                    nkp = (nk + c + grid_zdim(n)) % grid_zdim(n);   /* [z-box patch] */
 
                     neighbors[i1] = nip;
                     neighbors[i1 + 1] = njp;
@@ -508,7 +508,7 @@ static double compute_wall_forces(particles *p, double *forces) {
         const int t = p->types[i];
         if (t >= wall_ntyp) { mpi_fprintf(stderr, "MAZE_WALL: no s0 for type %d\n", t); exit(1); }
         double dz = p->pos[3 * i + 2] - wall_zc;
-        dz -= p->L * round(dz / p->L);
+        dz -= grid_Lz(p->L) * round(dz / grid_Lz(p->L));   /* [z-box patch] */
         const double s_top = wall_H - dz, s_bot = wall_H + dz;
         if (s_top <= 0.0 || s_bot <= 0.0) { mpi_fprintf(stderr, "MAZE_WALL: particle %d crossed a wall (dz=%g bohr)\n", i, dz); exit(1); }
         if (wall_1004) {   // [graphene patch] Steele 10-4: U = c [0.4 (sg/s)^10 - (sg/s)^4] - U(rc), c = 2 pi rho eps sg^2
@@ -562,18 +562,25 @@ static double compute_slab_correction(particles *p, double *forces) {
         }
     }
     if (!on) return 0.0;
+    /* [z-box patch 2026-12] Neumann box faces (MAZE_Z_BC=neumann): D_z = 0 at the faces already gives the isolated-slab k = 0 mode */
+    if (grid_z_bc() == Z_BC_NEUMANN) {
+        static int told = 0;
+        if (!told) { mpi_printf("[z-box] MAZE_Z_BC=neumann: slab correction not applied (k = 0 mode already isolated)\n"); told = 1; }
+        return 0.0;
+    }
+    const double Lz = grid_Lz(p->L);   /* [z-box patch] box length along z */
     /* [slit_dsl patch 2026-10-14] with a dielectric slab (MAZE_EPS_OUT) the periodic (tinfoil) k=0 mode differs from the
      * isolated slab by 2 pi M_z^2 / (A eps_perp^2 Linv), Linv = int dz/eps = 2H/eps_perp + (L-2H)/eps_o (charges inside the
      * slab only); reduces to 2 pi M_z^2/(eps_perp V) for eps_o = eps_perp. */
     double szc, sH, seo, epsz_eff = epp;
     if (slab_eps_active(&szc, &sH, &seo)) {
-        const double Linv = 2.0 * sH / epp + (p->L - 2.0 * sH) / seo;
-        epsz_eff = epp * epp * Linv / p->L;
+        const double Linv = 2.0 * sH / epp + (Lz - 2.0 * sH) / seo;
+        epsz_eff = epp * epp * Linv / Lz;
     }
-    const double V = p->L * p->L * p->L;
+    const double V = p->L * p->L * Lz;
     double Mz = 0.0;
     for (int i = 0; i < p->n_p; i++) {
-        double dz = p->pos[3 * i + 2] - wall_zc; dz -= p->L * round(dz / p->L);
+        double dz = p->pos[3 * i + 2] - wall_zc; dz -= grid_Lz(p->L) * round(dz / grid_Lz(p->L));
         Mz += p->charges[i] * dz;
     }
     for (int i = 0; i < p->n_p; i++) forces[3 * i + 2] += -4.0 * M_PI * p->charges[i] * Mz / (epsz_eff * V);
@@ -625,7 +632,7 @@ static double compute_zcorr_forces(particles *p, double *forces) {
     for (int i = 0; i < p->n_p; i++) {
         const int t = p->types[i];
         if (t >= zc_ntyp) { mpi_fprintf(stderr, "MAZE_ST_ZCORR: no table for type %d\n", t); exit(1); }
-        double dz = p->pos[3 * i + 2] - wall_zc; dz -= p->L * round(dz / p->L);
+        double dz = p->pos[3 * i + 2] - wall_zc; dz -= grid_Lz(p->L) * round(dz / grid_Lz(p->L));
         const double a = fabs(dz), sg = dz >= 0.0 ? 1.0 : -1.0;
         forces[3 * i + 2] += sg * zcorr_force(t, a);
         const int m = 200; double u = 0.0, da = a / m;   // U(a) = -int_0^a dF (trapezoid)

@@ -15,7 +15,8 @@ static int pbc_grid_index(int idx, int n) {
 }
 
 static long grid_index_3d(int i, int j, int k, int n) {
-    return (long)k + (long)j * n + (long)i * n * n;
+    const long nz = grid_zdim(n);   /* [z-box patch] */
+    return (long)k + (long)j * nz + (long)i * n * nz;
 }
 
 // /*
@@ -122,6 +123,7 @@ Compute the particle-particle forces using the tabulated Tosi-Fumi potential
 @param forces: the output forces on each particle (n_p, 3)
 */
 double compute_tf_forces(int n_p, double L, double *pos, double *params, double r_cut, double *forces) {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     int ip, jp;
     int n_p2 = 2 * n_p;
     long int n_p_pow2 = n_p * n_p;
@@ -163,7 +165,7 @@ double compute_tf_forces(int n_p, double L, double *pos, double *params, double 
             r_diff[1] = app;
             r_mag += app * app;
             app = pos[ip + 2] - pos[jp + 2];
-            app -= L * round(app / L);
+            app -= Lz * round(app / Lz);
             r_diff[2] = app;
             r_mag += app * app;
             r_mag = sqrt(r_mag);
@@ -209,6 +211,7 @@ Compute the particle-particle forces using the tabulated Lennard-Jones potential
 @param forces: the output forces on each particle (n_p, 3)
 */
 double compute_lj_forces(int n_p, double L, double *pos, double *params, double r_cut, double *forces) {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     int ip, jp;
     int n_p2 = 2 * n_p;
     long int n_p_pow2 = n_p * n_p;
@@ -252,7 +255,7 @@ double compute_lj_forces(int n_p, double L, double *pos, double *params, double 
             r_diff[1] = app;
             r_mag += app * app;
             app = pos[ip + 2] - pos[jp + 2];
-            app -= L * round(app / L);
+            app -= Lz * round(app / Lz);
             r_diff[2] = app;
             r_mag += app * app;
             r_mag = sqrt(r_mag);
@@ -297,6 +300,7 @@ double compute_sphere_pairwise_harmonic_correction(
     int n_p, double L, double h, double eps_int, double eps_s,
     const double *charges, const double *pos, const double *radii, double *forces
 ) {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     double correction_energy = 0.0;
     const int size = 3 * n_p;
     const double delta_inv_eps = 1.0 / eps_int - 1.0 / eps_s;
@@ -312,7 +316,7 @@ double compute_sphere_pairwise_harmonic_correction(
                 double r2 = 0.0;
                 for (int k = 0; k < 3; k++) {
                     dr[k] = pos[ip + k] - pos[jp + k];
-                    dr[k] -= L * round(dr[k] / L);
+                    dr[k] -= (k == 2 ? Lz : L) * round(dr[k] / (k == 2 ? Lz : L));
                     r2 += dr[k] * dr[k];
                 }
                 const double r = sqrt(r2);
@@ -370,6 +374,7 @@ double compute_ribar_window_pairwise_correction(
     int n_p, double L, double window, double eps_int, double eps_s,
     const double *charges, const double *pos, const double *radii, double *forces
 ) {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     double correction_energy = 0.0;
     const int size = 3 * n_p;
     const double deps_dr_window = (eps_s - eps_int) / window;
@@ -385,7 +390,7 @@ double compute_ribar_window_pairwise_correction(
                 double r2 = 0.0;
                 for (int k = 0; k < 3; k++) {
                     dr[k] = pos[ip + k] - pos[jp + k];
-                    dr[k] -= L * round(dr[k] / L);
+                    dr[k] -= (k == 2 ? Lz : L) * round(dr[k] / (k == 2 ? Lz : L));
                     r2 += dr[k] * dr[k];
                 }
                 const double r = sqrt(r2);
@@ -439,6 +444,7 @@ Compute the particle-particle forces using the SC repulsive potential
 @param forces: the output forces on each particle (n_p, 3)
 */
 double compute_sc_forces(int n_p, double L, double *pos, double *params, double r_cut, double *forces) {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     int i, j, k, ip, jp;
     double nu, d, B_nu, alpha, beta;
     double potential_energy = 0.0;
@@ -471,7 +477,7 @@ double compute_sc_forces(int n_p, double L, double *pos, double *params, double 
             r_mag = 0.0;
             for (k = 0; k < 3; k++) {
                 app = pos[ip + k] - pos[jp + k];
-                app -= L * round(app / L);
+                app -= (k == 2 ? Lz : L) * round(app / (k == 2 ? Lz : L));
                 r_mag += app * app;
                 r_diff[k] = app;
             }
@@ -505,6 +511,7 @@ double compute_sc_forces_pairwise(
     int n_p, int n_typ, double L, const int *types, double *pos,
     double *params, double r_cut, double *forces
 ) {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     const int size = n_p * 3;
     double potential_energy = 0.0;
     memset(forces, 0, size * sizeof(double));
@@ -520,7 +527,7 @@ double compute_sc_forces_pairwise(
                 double r2 = 0.0;
                 for (int k = 0; k < 3; k++) {
                     double delta = pos[ip + k] - pos[jp + k];
-                    delta -= L * round(delta / L);
+                    delta -= (k == 2 ? Lz : L) * round(delta / (k == 2 ? Lz : L));
                     r_diff[k] = delta;
                     r2 += delta * delta;
                 }
@@ -731,7 +738,7 @@ Faces at least one cell away from any cavity are unchanged: this only touches th
 faces whose 10-node stencil sees a cavity node.
 */
 typedef struct {
-    int n;
+    int n, nz;   /* [z-box patch] nz nodes along z */
     const double *phi;
     const unsigned int *region;
     const double *eps[3];
@@ -742,7 +749,7 @@ typedef struct {
 static long st_ss_idx(const st_ss_ctx *c, const int q[3]) {
     // q[0] is the local slab index (ghost slices at -1 and n_loc are valid), j
     // and k wrap periodically.
-    return grid_index_3d(q[0], pbc_grid_index(q[1], c->n), pbc_grid_index(q[2], c->n), c->n);
+    return grid_index_3d(q[0], pbc_grid_index(q[1], c->n), pbc_grid_index(q[2], c->nz), c->n);
 }
 
 static int st_ss_inside(const st_ss_ctx *c, const int q[3]) {
@@ -814,6 +821,8 @@ void compute_stress_tensor_forces_pbc(
     const double h2 = h * h;
 
     const int n_loc = get_n_loc();
+    const int nz = grid_zdim(n);          /* [z-box patch] */
+    const double Lz = grid_Lz(L);
     const int n_start = get_n_start();
     // Exchange the top and bottom slices. The dielectric edges are exchanged too
     // because their ghost state is not guaranteed at call time.
@@ -823,14 +832,14 @@ void compute_stress_tensor_forces_pbc(
     if (eps_z != NULL) mpi_grid_exchange_bot_top(eps_z, n_loc, n);
 
     st_ss_ctx ctx;
-    ctx.n = n; ctx.phi = phi; ctx.region = region;
+    ctx.n = n; ctx.nz = nz; ctx.phi = phi; ctx.region = region;
     ctx.eps[0] = eps_x; ctx.eps[1] = eps_y; ctx.eps[2] = eps_z;
     ctx.eps_s = eps_s; ctx.eps_m = eps_int; ctx.h = h;
     ctx.eps_bg[0] = eps_s; ctx.eps_bg[1] = eps_s; ctx.eps_bg[2] = eps_perp;
     const int has_eps = eps_x != NULL && eps_y != NULL && eps_z != NULL;
     /* [st wall patch] background eps per layer (x,y edges of plane k: bsx[k]; z edge k -> k+1: bsz[k]) and the barrier closure */
     const double *bsx = NULL, *bsz = NULL; double wzc = 0.0, wH = 0.0, weo = 1.0;
-    const int wall_any = st_wall_active() && slab_bg_layers(&bsx, &bsz, &wzc, &wH, &weo) == n;
+    const int wall_any = st_wall_active() && slab_bg_layers(&bsx, &bsz, &wzc, &wH, &weo) == nz;
     const int wall = wall_any && !electrode_active();
     /* [st wall patch, metal] grounded TF electrode: the control volume includes the owned nodes of the first metal plane
      * (interface plane) and is closed inside the metal; the force on the enclosed induced charge, sum q_ind E (node field), is
@@ -859,7 +868,7 @@ void compute_stress_tensor_forces_pbc(
                     // V_i is contained in the integration ball of i, so this only
                     // bounds the cost of the loop: it excludes no node of V_i.
                     if (di * di + dj * dj + dk * dk >= R2) continue;
-                    const int k = pbc_grid_index(kp + dk, n);
+                    const int k = pbc_grid_index(kp + dk, nz);
                     const int a[3] = {i, j, k};
                     const long idx_a = grid_index_3d(i, j, k, n);
 
@@ -875,7 +884,7 @@ void compute_stress_tensor_forces_pbc(
                     }
                     const int d[3] = {di, dj, dk};
                     if (wallm && owned) {   /* [st wall patch, metal] subtract the force on the enclosed induced charge */
-                        double dza = a[2] * h - wzc; dza -= L * round(dza / L);
+                        double dza = a[2] * h - wzc; dza -= Lz * round(dza / Lz);
                         if (fabs(fabs(dza) - wH) < 1e-6 * h) {
                             const double qn = electrode_node_charge(phi[idx_a], a[2], h, L);
                             for (int t = 0; t < 3; t++) {
@@ -898,10 +907,10 @@ void compute_stress_tensor_forces_pbc(
                             double eb = ctx.eps_bg[ax];  // [slit_dsl patch]
                             double ebt[3] = {ctx.eps_bg[0], ctx.eps_bg[1], ctx.eps_bg[2]};
                             if (wall_any) {   // [st wall patch] local background eps of this face (barrier faces: eps_o)
-                                const int ka = a[2], kb = pbc_grid_index(a[2] + (ax == 2 ? s : 0), n);
+                                const int ka = a[2], kb = pbc_grid_index(a[2] + (ax == 2 ? s : 0), nz);
                                 const int klo = (ax == 2) ? (s > 0 ? ka : kb) : ka;
                                 if (ax == 2) { eb = bsz[klo]; ebt[0] = ebt[1] = 0.5 * (bsx[ka] + bsx[kb]); ebt[2] = eb; }
-                                else { eb = bsx[ka]; ebt[0] = ebt[1] = eb; ebt[2] = 0.5 * (bsz[ka] + bsz[pbc_grid_index(ka - 1, n)]); }
+                                else { eb = bsx[ka]; ebt[0] = ebt[1] = eb; ebt[2] = 0.5 * (bsz[ka] + bsz[pbc_grid_index(ka - 1, nz)]); }
                             }
                             if (owned) {
                                 keep = (st_owner[idx_b] != (unsigned int)p_idx);
@@ -960,7 +969,7 @@ void compute_stress_tensor_forces_pbc(
                                  * subtract the force of the enclosed interface patch, int (T_zz^slab - T_zz^barrier) dA with
                                  * D_z, E_t continuous across the interface and read on this face:
                                  * J = 1/2 D_z^2 (1/eps_perp - 1/eps_o) - 1/2 E_t^2 (eps_par - eps_o); bottom: -J dA, top: +J dA. */
-                                double dza = a[2] * h - wzc; dza -= L * round(dza / L);
+                                double dza = a[2] * h - wzc; dza -= Lz * round(dza / Lz);
                                 const int a_bar = fabs(fabs(dza) - (wH + h)) < 1e-6 * h, outward = (dza > 0) == (s > 0);
                                 if (a_bar && outward) {
                                     const double J = 0.5 * D[2] * D[2] * (1.0 / eps_perp - 1.0 / weo)

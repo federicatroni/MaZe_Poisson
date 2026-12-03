@@ -1,6 +1,7 @@
 #include <math.h>
 
 #include "mp_structs.h"
+#include "mpi_base.h"
 
 void verlet_integrator_init(integrator *integrator) {
     integrator->part1 = verlet_integrator_part1;
@@ -18,6 +19,7 @@ void verlet_integrator_part1(integrator *integrator, particles *p) {
     double dt = integrator->dt;
 
     double L = p->L;
+    const double Lz = grid_Lz(L);   /* [z-box patch] */
     double *pos = p->pos;
     double *vel = p->vel;
     double *forces = p->fcs_tot;
@@ -43,10 +45,11 @@ void verlet_integrator_part1(integrator *integrator, particles *p) {
             nj = ni + j;
             vel[nj] += 0.5 * dt * forces[nj] / masses[i];
             app = pos[nj] + dt * vel[nj];
+            const double Lj = (j == 2) ? Lz : L;
             if (app < 0) {
-                pos[nj] = app + L;
-            } else if (app >= L) {
-                pos[nj] = app - L;
+                pos[nj] = app + Lj;
+            } else if (app >= Lj) {
+                pos[nj] = app - Lj;
             } else {
                 pos[nj] = app;
             }

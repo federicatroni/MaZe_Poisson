@@ -49,4 +49,11 @@ void mpi_grid_free_uint(unsigned int *data, int n);
 void mpi_grid_exchange_bot_top_uint(unsigned int *grid, int size1, int size2);
 void mpi_grid_collect_buffer(double *data, double *recv, int n);
 
+/* [z-box patch] nz != n along z (see mpi_base.c) */
+void grid_set_zdim(int n, int nz, double h);
+int grid_zdim_active(void);
+int grid_zdim(int s2);
+long int grid_plane(int s2);
+double grid_Lz(double L);
+
 #endif

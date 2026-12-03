@@ -15,6 +15,8 @@
 int electrode_active(void);   /* [electrode patch] grid_general.c */
 void electrode_add_q(grid *g);
 void electrode_record(grid *g);
+int pb_multigrid_solve(double tol, double *rhs, double *x, int size1, int size2,
+                       double *eps_x, double *eps_y, double *eps_z, double *k2_screen);   /* [z-box patch] verlet.c */
 
 #define PB_GAUGE_FIX_STRIDE 1000L
 
@@ -22,11 +24,12 @@ static int pb_operator_has_constant_zero_mode(const grid *g) {
     /* The PB stencil used here is periodic.  At zero ionic strength k2 is
        identically zero, so adding a constant to the potential changes no
        physical field and belongs to the null space of the operator. */
-    return g->pb_enabled && g->kbar2 == 0.0 && !electrode_active();   /* [electrode patch] k2 > 0 in the electrodes */
+    return g->pb_enabled && g->kbar2 == 0.0 && !electrode_active()   /* [electrode patch] k2 > 0 in the electrodes */
+        && grid_z_bc() != Z_BC_DIRICHLET;                                /* [z-box patch] phi = 0 on the z boundary plane */
 }
 
 static void center_pb_verlet_fields(grid *g) {
-    const long int global_size = (long int)g->n * g->n * g->n;
+    const long int global_size = (long int)g->n * grid_plane(g->n);
     remove_global_mean(g->phi_n, g->size, global_size);
     remove_global_mean(g->phi_p, g->size, global_size);
 }
@@ -76,7 +79,7 @@ void maze_multigrid_grid_init(grid * grid) {
     int n_loc = grid->n_local;
     int n = grid->n;
 
-    long int n2 = n * n;
+    long int n2 = grid_plane(n);   /* [z-box patch] n * nz */
 
     maze_multigrid_grid_init_mpi(grid);
     mg_pb_env_init();
@@ -122,7 +125,11 @@ void maze_multigrid_grid_init_field(grid *grid) {
     vec_copy(grid->q, tmp, grid->size);
     dscal(tmp, constant, grid->size);
 
-    if (grid->pb_enabled) {
+    if (grid->pb_enabled && (grid_zdim_active() || grid_z_bc() != Z_BC_PBC)) {   /* [z-box patch] multigrid initial solve */
+        const int it = pb_multigrid_solve(grid->tol, tmp, grid->phi_n, grid->n_local, grid->n,
+                                          grid->eps_x, grid->eps_y, grid->eps_z, grid->k2);
+        if (it < 0) { mpi_fprintf(stderr, "[z-box] initial multigrid solve did not converge\n"); exit(1); }
+    } else if (grid->pb_enabled) {
         conj_grad_pb(
             tmp, grid->y, grid->phi_n, grid->tol, grid->n_local, grid->n,
             grid->eps_x, grid->eps_y, grid->eps_z, grid->k2

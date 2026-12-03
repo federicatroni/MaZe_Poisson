@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "sphere_intersect.h"
+#include "mpi_base.h"
 
 /* ------------------------------------------------------------------ */
 /* Helper    // Vincenzo Di Florio, 04.2026                                                           */
@@ -55,10 +56,11 @@ static int solve_sphere_edge(double dx, double dy, double dz,
 
 int is_in_molecule_sphere(const particles *p, double x, double y, double z, double L)
 {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     for (int ip = 0; ip < p->n_p; ip++) {
         double dx = min_image_1d(x - p->pos[ip * 3 + 0], L);
         double dy = min_image_1d(y - p->pos[ip * 3 + 1], L);
-        double dz = min_image_1d(z - p->pos[ip * 3 + 2], L);
+        double dz = min_image_1d(z - p->pos[ip * 3 + 2], Lz);
         double r  = p->solv_radii[ip];
         if (dx*dx + dy*dy + dz*dz <= r*r) return 1;
     }
@@ -111,13 +113,14 @@ double sphere_edge_fraction(const particles *p,
     double x0, double y0, double z0,
     double h, int dir, double L)
 {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     double lo[MAX_SPHERE_ATOMS], hi[MAX_SPHERE_ATOMS];
     int n_intervals = 0;
 
     for (int ip = 0; ip < p->n_p && n_intervals < MAX_SPHERE_ATOMS; ip++) {
         double dx = min_image_1d(x0 - p->pos[ip * 3 + 0], L);
         double dy = min_image_1d(y0 - p->pos[ip * 3 + 1], L);
-        double dz = min_image_1d(z0 - p->pos[ip * 3 + 2], L);
+        double dz = min_image_1d(z0 - p->pos[ip * 3 + 2], Lz);
         double r  = p->solv_radii[ip];
 
         double t1, t2;
@@ -182,6 +185,7 @@ void sphere_edge_fractions3(const particles *p,
     double x0, double y0, double z0,
     double h, double L, double *frac)
 {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     double lo[3][MAX_SPHERE_ATOMS], hi[3][MAX_SPHERE_ATOMS];
     int n_int[3] = {0, 0, 0};
 
@@ -189,7 +193,7 @@ void sphere_edge_fractions3(const particles *p,
         double d[3];
         d[0] = min_image_1d(x0 - p->pos[ip * 3 + 0], L);
         d[1] = min_image_1d(y0 - p->pos[ip * 3 + 1], L);
-        d[2] = min_image_1d(z0 - p->pos[ip * 3 + 2], L);
+        d[2] = min_image_1d(z0 - p->pos[ip * 3 + 2], Lz);
         edge_add_sphere(d, p->solv_radii[ip], h, lo, hi, n_int);
     }
     edge_finish(lo, hi, n_int, frac);
@@ -207,6 +211,7 @@ void sphere_line_eval_cand(const particles *p, double x, double y, double h, dou
     const int *cand, int nc,
     unsigned int *inside, double *frac_x, double *frac_y, double *frac_z)
 {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     double cdx[MAX_SPHERE_ATOMS], cdy[MAX_SPHERE_ATOMS];
     for (int c = 0; c < nc; c++) {
         cdx[c] = min_image_1d(x - p->pos[cand[c] * 3 + 0], L);
@@ -223,7 +228,7 @@ void sphere_line_eval_cand(const particles *p, double x, double y, double h, dou
             double d[3];
             d[0] = cdx[c];
             d[1] = cdy[c];
-            d[2] = min_image_1d(z - p->pos[ip * 3 + 2], L);
+            d[2] = min_image_1d(z - p->pos[ip * 3 + 2], Lz);
             const double r = p->solv_radii[ip];
             if (d[0]*d[0] + d[1]*d[1] + d[2]*d[2] <= r*r) in = 1u;
             edge_add_sphere(d, r, h, lo, hi, n_int);
@@ -336,6 +341,7 @@ int sphere_edge_surface_inters(
     double *t_out, double *nx_out, double *ny_out, double *nz_out,
     int max_inters)
 {
+    const double Lz = grid_Lz(L);   /* [z-box patch] z period */
     SphereEvent events[MAX_EVENTS];
     int n_events     = 0;
     int initial_count = 0; /* Number of spheres containing the start point (t=0). */
@@ -343,7 +349,7 @@ int sphere_edge_surface_inters(
     for (int ip = 0; ip < p->n_p && n_events + 2 <= MAX_EVENTS; ip++) {
         double dx = min_image_1d(x0 - p->pos[ip * 3 + 0], L);
         double dy = min_image_1d(y0 - p->pos[ip * 3 + 1], L);
-        double dz = min_image_1d(z0 - p->pos[ip * 3 + 2], L);
+        double dz = min_image_1d(z0 - p->pos[ip * 3 + 2], Lz);
         double r  = p->solv_radii[ip];
 
         double t1, t2;

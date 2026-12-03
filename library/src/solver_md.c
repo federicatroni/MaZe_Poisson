@@ -37,9 +37,14 @@ void solver_initialize() {
     mpi_printf("******************************************************\n");
 }
 
+/* [z-box patch 2026-12] number of grid nodes along z (same h): call before solver_initialize_grid; 0 or n_grid = cubic */
+static int pending_nz = 0;
+void solver_set_grid_nz(int nz) { pending_nz = nz; }
+
 void solver_initialize_grid(
     int n_grid, double L, double h, double tol, double eps, double eps_int, int grid_type, int precond_type
 ) {
+    grid_set_zdim(n_grid, pending_nz, h);
     g_grid = grid_init(n_grid, L, h, tol, eps, eps_int, grid_type, precond_type);
 }
 
@@ -146,7 +151,7 @@ void solver_init_field() {
 
 void solver_set_field(double *phi) {
     int n = g_grid->n;
-    long int n2 = n * n;
+    long int n2 = grid_plane(n);
     int n_start = get_n_start();
 
     memcpy(g_grid->phi_n, phi + n_start * n2, g_grid->size * sizeof(double));
@@ -155,7 +160,7 @@ void solver_set_field(double *phi) {
 void solver_set_field_prev(double *phi) {
     if (g_grid->phi_p != NULL) {
         int n = g_grid->n;
-        long int n2 = n * n;
+        long int n2 = grid_plane(n);
         int n_start = get_n_start();
 
         memcpy(g_grid->phi_p, phi + n_start * n2, g_grid->size * sizeof(double));
@@ -364,7 +369,7 @@ void get_field_prev(double *recv) {
 }
 
 void get_eps_map(double *recv_x, double *recv_y, double *recv_z) {
-    long int n3 = (long) g_grid->n * g_grid->n * g_grid->n;
+    long int n3 = (long) g_grid->n * grid_plane(g_grid->n);
 
 
     // TODO would leave this comment here to mark that this function is not really implemented yet,

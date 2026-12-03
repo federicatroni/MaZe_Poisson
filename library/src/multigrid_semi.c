@@ -231,7 +231,7 @@ int semi_mg_setup(int s1, int s2, double *eps_x, double *eps_y, double *eps_z, d
     if (e != NULL && atoi(e) > 0) semi_sm = atoi(e);
     const int verbose = getenv("MAZE_MG_SEMI_VERBOSE") != NULL;
     semi_level *l0 = &L[0];
-    l0->n[0] = s1; l0->n[1] = s2; l0->n[2] = s2; l0->size = (long)s1 * s2 * s2;
+    l0->n[0] = s1; l0->n[1] = s2; l0->n[2] = grid_zdim(s2); l0->size = (long)s1 * grid_plane(s2);   /* [z-box patch] */
     l0->e[0] = eps_x; l0->e[1] = eps_y; l0->e[2] = eps_z; l0->k2 = k2;
     l0->r = mpi_grid_allocate(s1, s2);
     nlev = 1;
@@ -248,8 +248,9 @@ int semi_mg_setup(int s1, int s2, double *eps_x, double *eps_y, double *eps_z, d
             const int *n = fl->n; double acc = 0.0;
             for (int i = 0; i < n[0]; i++) for (int j = 0; j < n[1]; j++) {
                 double s = 0.0;
-                for (int k = 0; k < n[2]; k++) s += 1.0 / (fl->e[2][ID(n, i, j, k)] + 1e-300);
-                acc += n[2] / s;
+                int m = 0;   /* [z-box patch] skip the eps = 0 closing edge of MAZE_Z_BC=neumann */
+                for (int k = 0; k < n[2]; k++) { const double ez = fl->e[2][ID(n, i, j, k)]; if (ez > 0.0) { s += 1.0 / ez; m++; } }
+                acc += (m > 0 ? m / s : 0.0);
             }
             str[2] = acc / ((double)n[0] * n[1]);
             smax = 0.0; for (int d = 0; d < 3; d++) if (str[d] > smax) smax = str[d];
@@ -276,7 +277,7 @@ int semi_mg_setup(int s1, int s2, double *eps_x, double *eps_y, double *eps_z, d
     if (nlev < 3 || L[nlev - 1].size > 8 * SEMI_COARSEST_POINTS) {
         static int warned = 0;
         if (!warned) { fprintf(stderr, "[semi-mg] grid %dx%dx%d cannot be semi-coarsened (coarsest %ld points): using the standard V-cycle\n",
-                               s1, s2, s2, L[nlev - 1].size); warned = 1; }
+                               s1, s2, grid_zdim(s2), L[nlev - 1].size); warned = 1; }
         semi_mg_free(s2);
         return 0;
     }

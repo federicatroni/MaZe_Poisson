@@ -81,6 +81,8 @@ class SolverMD(Logger):
         self.L = gset.L
         self.h = gset.h
         self.N = gset.N
+        self.N_z = gset.N_z  # [z-box] nodes along z
+        self.L_z = gset.L_z
         self.N_p = gset.N_p
         self.N_typs = gset.N_typs
 
@@ -161,6 +163,7 @@ class SolverMD(Logger):
 
         grid_id = method_grid_map[method]
         precond_id = precond_map[precond]
+        capi.solver_set_grid_nz(self.N_z)
         capi.solver_initialize_grid(
             self.N, self.L, self.h, self.mdv.tol, self.gset.eps_s, self.gset.eps_int,
             grid_id, precond_id
@@ -553,9 +556,9 @@ class SolverMD(Logger):
             self.integrator_part2()
         elif ffile:
             df = pd.read_csv(ffile)
-            phi = np.ascontiguousarray(df['phi'].values).reshape((self.N, self.N, self.N))
+            phi = np.ascontiguousarray(df['phi'].values).reshape((self.N, self.N, self.N_z))
             capi.solver_set_field(phi)
-            phi = np.ascontiguousarray(df['phi_prev'].values).reshape((self.N, self.N, self.N))
+            phi = np.ascontiguousarray(df['phi_prev'].values).reshape((self.N, self.N, self.N_z))
             capi.solver_set_field_prev(phi)
 
             self.logger.info(f"Initialization step skipped due to field loaded from file.")
@@ -697,6 +700,8 @@ class SolverMD(Logger):
         self.logger.info(f'Running a MD simulation with:')
         self.logger.info(f'  N_p = {self.N_p}, N_steps = {self.mdv.N_steps}, tol = {self.mdv.tol}')
         self.logger.info(f'  N = {self.N}, L [A] = {self.L * cst.a0}, h [A] = {self.h * cst.a0}')
+        if self.N_z != self.N:
+            self.logger.info(f'  N_z = {self.N_z}, L_z [A] = {self.L_z * cst.a0}')
         self.logger.info(f'  density = {density} g/cm^3')
         self.logger.info(f'  Solvent dielectric constant: {self.gset.eps_s}')
         self.logger.info(f'  Solver: {self.mdv.method},  Preconditioner: {self.gset.precond}')

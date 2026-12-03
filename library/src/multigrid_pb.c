@@ -839,18 +839,19 @@ static inline void rb_update_plane(
     const double *restrict k2_screen, const int *jprev, const int *jnext
 ) {
     const double DIAG_EPS = 1e-14;
-    const long n2 = (long)size2 * (long)size2;
+    const int nz = grid_zdim(size2);   /* [z-box patch] row length along z (even) */
+    const long n2 = (long)size2 * (long)nz;
     const long i0 = (long)i * n2, i1 = (long)ip * n2, i2 = (long)im * n2;
     const int d = (n_start + i) % 2;
     for (int j = 0; j < size2; ++j) {
-        const long j0 = (long)j * size2, j1 = jnext[j], j2 = jprev[j];
+        const long j0 = (long)j * nz, j1 = jnext[j], j2 = jprev[j];
         const long c = i0 + j0;
         const long xp = i1 + j0, xm = i2 + j0, yp = i0 + j1, ym = i0 + j2;
         const int k_first = (color == 0) ? (2 - ((d + (j % 2)) % 2)) % 2
                                          : (1 - ((d + (j % 2)) % 2)) % 2;
-        for (int k = k_first; k < size2; k += 2) {
-            const int kp = (k == size2 - 1) ? 0 : k + 1;
-            const int km = (k == 0) ? size2 - 1 : k - 1;
+        for (int k = k_first; k < nz; k += 2) {
+            const int kp = (k == nz - 1) ? 0 : k + 1;
+            const int km = (k == 0) ? nz - 1 : k - 1;
             const long idx0 = c + k;
             const double ex_p = eps_x[idx0], ex_m = eps_x[xm + k];
             const double ey_p = eps_y[idx0], ey_m = eps_y[ym + k];
@@ -888,20 +889,21 @@ void smooth_pb_rbgs(
     const int iters = (int)tol;
     if (iters <= 0) return;
     if (get_size() != 1 || size1 < 2) {
+        if (grid_zdim(size2) != size2) { mpi_fprintf(stderr, "smooth_pb_rbgs: nz != n needs a single MPI rank\n"); exit(1); }
         smooth_pb_rbgs_generic(in, out, size1, size2, tol, eps_x, eps_y, eps_z, k2_screen);
         return;
     }
 
     const int n_start = get_n_start();
-    int nt = ((long)size1 * size2 * size2 >= 40000) ? omp_get_max_threads() : 1;
+    int nt = ((long)size1 * grid_plane(size2) >= 40000) ? omp_get_max_threads() : 1;
     if (nt > size1) nt = size1;
     if (omp_in_parallel()) nt = 1;
 
     int *jprev = (int*)malloc(size2*sizeof(int));
     int *jnext = (int*)malloc(size2*sizeof(int));
-    for (int t = 0; t < size2; ++t) {
-        jprev[t] = ((t - 1 + size2) % size2) * size2;
-        jnext[t] = ((t + 1) % size2) * size2;
+    for (int t = 0; t < size2; ++t) {   /* [z-box patch] y stride = nz */
+        jprev[t] = ((t - 1 + size2) % size2) * grid_zdim(size2);
+        jnext[t] = ((t + 1) % size2) * grid_zdim(size2);
     }
 
     #pragma omp parallel num_threads(nt)
@@ -939,6 +941,7 @@ void smooth_pb_rbgs(
 }
 
 int multigrid_pb_apply(double *in, double *out, int s1, int s2, int n_start1, int sm, double *eps_x, double *eps_y, double *eps_z, double *k2_screen) {
+    if (grid_zdim(s2) != s2) { mpi_fprintf(stderr, "nz != n: the standard multigrid is not supported, set MAZE_MG_SEMI=1\n"); exit(1); }
     multigrid_pb_apply_recursive(in, out, s1, s2, n_start1, sm, eps_x, eps_y, eps_z, k2_screen);
 }
 

@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -95,7 +96,7 @@ void mpi_grid_exchange_bot_top(double *grid, int size1, int size2) {
     if (size1 == 0) {
         return;
     }
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
 
     double *bot = grid;
     double *top = grid + (size1 - 1) * n2;
@@ -124,7 +125,7 @@ void mpi_grid_exchange_bot_top_uint(unsigned int *grid, int size1, int size2) {
     if (size1 == 0) {
         return;
     }
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
 
     unsigned int *bot = grid;
     unsigned int *top = grid + (size1 - 1) * n2;
@@ -178,7 +179,7 @@ void mpi_grid_collect_buffer(double *data, double *recv, int n) {
     int size = global_mpi_data->size;
     int rank = global_mpi_data->rank;
 
-    long int n2 = n * n;
+    long int n2 = grid_plane(n);
     long int n3_loc = n_loc * n2;
 
     if (rank == 0) {
@@ -213,7 +214,7 @@ void cleanup_mpi() {
 }
 
 void mpi_grid_exchange_bot_top(double *grid, int size1, int size2) {
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
 
     double *bot = grid;
     double *top = grid + (size1 - 1) * n2;
@@ -226,7 +227,7 @@ void mpi_grid_exchange_bot_top(double *grid, int size1, int size2) {
 }
 
 void mpi_grid_exchange_bot_top_uint(unsigned int *grid, int size1, int size2) {
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
 
     unsigned int *bot = grid;
     unsigned int *top = grid + (size1 - 1) * n2;
@@ -255,14 +256,14 @@ void barrier() {
 
 void mpi_grid_collect_buffer(double *data, double *recv, int n) {
     if (data != recv) {
-        memcpy(recv, data, n * n * n * sizeof(double));
+        memcpy(recv, data, (long)n * grid_plane(n) * sizeof(double));
     }
 }
 
 #endif
 
 double * mpi_grid_allocate(int size1, int size2) {
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
 
     double *data = (double *)malloc((size1 + 2) * n2 * sizeof(double));
     if (data == NULL) {
@@ -274,7 +275,7 @@ double * mpi_grid_allocate(int size1, int size2) {
 }
 
 unsigned int * mpi_grid_allocate_uint(int size1, int size2) {
-    long int n2 = size2 * size2;
+    long int n2 = grid_plane(size2);
 
     unsigned int *data = (unsigned int *)calloc((size1 + 2) * n2, sizeof(unsigned int));
     if (data == NULL) {
@@ -286,11 +287,28 @@ unsigned int * mpi_grid_allocate_uint(int size1, int size2) {
 }
 
 void mpi_grid_free(double *data, int n) {
-    long int n2 = n * n;
+    long int n2 = grid_plane(n);
     free(data - n2);
 }
 
 void mpi_grid_free_uint(unsigned int *data, int n) {
-    long int n2 = n * n;
+    long int n2 = grid_plane(n);
     free(data - n2);
+}
+
+/* [z-box patch 2026-12] Grid with a different number of nodes along z (nz != n, same spacing h). Layout stays
+ * idx = (i * n + j) * nz + k. Only the fine grid of the MaZe multigrid path uses it: grid_zdim(s2) returns nz when s2 is
+ * the fine y size and s2 otherwise (coarse cubic grids of the standard multigrid keep their old meaning). */
+static int g_zdim_ny = 0, g_zdim_nz = 0;
+static double g_zdim_h = 0.0;
+void grid_set_zdim(int n, int nz, double h) {
+    if (nz <= 0 || nz == n) { g_zdim_ny = 0; g_zdim_nz = 0; g_zdim_h = 0.0; return; }
+    g_zdim_ny = n; g_zdim_nz = nz; g_zdim_h = h;
+}
+int grid_zdim_active(void) { return g_zdim_nz > 0; }
+int grid_zdim(int s2) { return (g_zdim_nz > 0 && s2 == g_zdim_ny) ? g_zdim_nz : s2; }
+long int grid_plane(int s2) { return (long int)s2 * grid_zdim(s2); }
+double grid_Lz(double L) {
+    if (g_zdim_nz > 0 && fabs(L - g_zdim_ny * g_zdim_h) <= 1e-9 * L) return g_zdim_nz * g_zdim_h;
+    return L;
 }
