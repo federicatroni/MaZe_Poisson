@@ -95,10 +95,12 @@ def run_case(a):
         f.write('type1,type2,sigma,epsilon\n' + ''.join(f'{p},{q},{s},{0.1553 * 4.184}\n' for (p, q), s in LJ.items()))
     N = int(round(L_REF / H_GRID))
     gs = dict(N=N, N_p=len(typ), L_ang=L_REF, L_z_ang=a.lz, L_y_ang=LY, eps_s=EPS_PAR, eps_int=1.0, N_typs=2,
-              particles_file=f'{wd}/species.csv', input_file=f'{wd}/start.csv', I=0.0, w_ang=0.0)
+              particles_file=f'{wd}/species.csv', input_file=f'{wd}/start.csv', I=0.0, w_ang=0.0,
+              cas='SPL_CUBIC' if a.force == 'qe' else 'CIC')
     md = dict(N_steps=a.steps, T=298.15, dt_fs=2.0, potential='LJ', potential_params_file=f'{wd}/lj.csv',
               integrator='VERLET', thermostat=False, method='MAZE-MULTIGRID', tol=1e-7, poisson_boltzmann=True,
-              eps_map='SPHERE', pb_force='STRESS_TENSOR', stress_tensor_bc='PBC', probe_radius_ang=0.0)
+              eps_map='SPHERE', pb_force='PB_ROUX' if a.force == 'qe' else 'STRESS_TENSOR',
+              stress_tensor_bc='PBC', probe_radius_ang=0.0)
     out = dict(path=f'{wd}/', print_energy=False, print_solute=False, print_temperature=False, stride=10**9, format='csv')
     if a.phase == 'md':
         md['tol'] = 1e-5   # production tolerance for the timing
@@ -148,7 +150,7 @@ def run_case(a):
 
 
 def frames_summary(a, cases, rtag):
-    """Per frame: e_tot = max|F - F_ref| / rms(F_ref, total force), e_el = max|F - F_ref| / rms(F_elec_ref) (stress-tensor
+    """Per frame: e_tot = max|F - F_ref| / rms(F_ref, total force), e_el = max|F - F_ref| / rms(F_elec_ref) (same force
     electrostatic force of the reference; walls and ion-ion terms are identical in all cases and cancel in F - F_ref),
     phi_t relative rms. Mean and max over the frames."""
     ref = np.load(f'{a.out}/work_{rtag}/frames_out.npz')
@@ -168,9 +170,9 @@ def frames_summary(a, cases, rtag):
     head = ['case', 'Lz [A]', 'z BC', 'F err/rms(F_tot) mean', 'max', 'F err/rms(F_elec) mean', 'max', 'phi_t rel rms mean',
             '|dE| [kT] mean', 'max']
     nf = len(ref['E'])
-    md = [f"# z-box comparison on {nf} trajectory frames: model {a.model}, eps_perp {a.eps_perp}, eps_par {EPS_PAR}, eps_out {a.eps_out}\n",
+    md = [f"# z-box comparison on {nf} trajectory frames: model {a.model}, forces {a.force}, eps_perp {a.eps_perp}, eps_par {EPS_PAR}, eps_out {a.eps_out}\n",
           f'Reference: {rtag}. Per frame: max over ions and components of |F - F_ref|, divided by the rms of the total (or of the '
-          'stress-tensor electrostatic) reference force; then mean and max over the frames.\n',
+          'electrostatic) reference force, same force scheme as the case; then mean and max over the frames.\n',
           '| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)] + ['| ' + ' | '.join(x) + ' |' for x in rows]
     open(f'{a.out}/summary.md', 'w').write('\n'.join(md) + '\n')
     print('\n'.join(md))
@@ -190,6 +192,7 @@ def main():
     ap.add_argument('--nz', default=None, help='box heights as grid planes (overrides --lz)'); ap.add_argument('--ref-nz', type=int, default=None)
     ap.add_argument('--base-nz', type=int, default=None, help='speed-up baseline height in planes (default Lz = Lx)')
     ap.add_argument('--frames-zc', type=float, default=20.0, help='slit centre z of the --frames positions (A)')
+    ap.add_argument('--force', default='st', choices=('st', 'qe'), help='st: stress tensor + CIC; qe: q.E + cubic spline (point ions)')
     ap.add_argument('--tag', default=''); ap.add_argument('--lz1', type=float, default=40.0); ap.add_argument('--phase', default='static')
     a = ap.parse_args()
     set_box(a)
@@ -214,7 +217,7 @@ def main():
             cmd = [sys.executable, os.path.abspath(__file__), '--case', '--phase', phase, '--tag', tag, '--lz1', str(lz),
                    '--bc', bc, '--model', a.model, '--eps-out', str(a.eps_out), '--eps-perp', str(a.eps_perp),
                    '--steps', str(a.steps), '--threads', str(a.threads), '--out', a.out,
-                   '--lx', str(a.lx), '--ly', str(a.ly or a.lx), '--h', str(a.h), '--frames-zc', str(a.frames_zc)]
+                   '--lx', str(a.lx), '--ly', str(a.ly or a.lx), '--h', str(a.h), '--frames-zc', str(a.frames_zc), '--force', a.force]
             if a.frames:
                 cmd += ['--frames', os.path.abspath(a.frames)]
             r = subprocess.run(cmd, capture_output=True, text=True)
@@ -237,7 +240,7 @@ def main():
                      f"{r['t_init']:.2f}", f"{1e3 * r['t_step']:.0f}", f"{r['mg_cycles']:.1f}", f"{base['t_step'] / r['t_step']:.2f}x"])
     head = ['case', 'Lz [A]', 'z BC', 'nz', 'nodes', 'phi_t rel max', 'phi_t rel rms', 'F max/rms', 'dE [kT]',
             f"|dr| after {a.steps} steps [A]", 'init solve [s]', 'step [ms]', 'MG cycles/step', 'speed-up vs 40 A pbc']
-    md = [f"# z-box comparison: model {a.model}, eps_perp {a.eps_perp}, eps_par {EPS_PAR}, eps_out {a.eps_out}, slit H {SLIT_H} A, "
+    md = [f"# z-box comparison: model {a.model}, forces {a.force}, eps_perp {a.eps_perp}, eps_par {EPS_PAR}, eps_out {a.eps_out}, slit H {SLIT_H} A, "
           f"h {H_GRID} A, {a.threads} threads\n", f'Accuracy reference: {rtag} ({L_REF:g} x {LY:g} x {a.ref_lz:g} A, z BC {a.ref_bc}). Speed-up vs {btag} (periodic + slab correction). '
           'phi_t = phi minus its xy-plane mean, on the planes inside the slit. Step time = median over the MD steps (tol 1e-5).\n',
           '| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)] + ['| ' + ' | '.join(x) + ' |' for x in rows]

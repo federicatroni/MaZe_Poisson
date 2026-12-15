@@ -737,6 +737,15 @@ double particles_compute_forces_pb_roux(particles *p, grid *g) {
     memset(fcs_ib, 0, size * sizeof(double));  // Initialize forces to zero
     memset(fcs_np, 0, size * sizeof(double));  // Initialize non-polar forces to zero
 
+    /* [xy-box patch] n x ny x nz box: only point ions with a sharp boundary (w = 0) are supported. Then the boundary width
+     * shell r_solv - w < r < r_solv + w is empty and every term below is exactly zero, so the loop (cubic indexing) is skipped. */
+    if (grid_ydim_active() || grid_zdim_active()) {
+        if (w != 0.0 || g->nonpolar_enabled) {
+            mpi_fprintf(stderr, "PB_ROUX forces with ny, nz != n: only w = 0 without nonpolar forces is supported\n"); exit(1);
+        }
+        return 0.0;
+    }
+
     mpi_grid_exchange_bot_top(g->phi_n, n_local, n);
     mpi_grid_exchange_bot_top(g->eps_x, n_local, n);
     mpi_grid_exchange_bot_top(g->eps_y, n_local, n);

@@ -175,9 +175,10 @@ void grid_pb_init(
     // dielectric maps, which keeps their behaviour unchanged.
     memset(grid->st_owner - grid_plane(n), 0xFF,
            (size_t)(n_local + 2) * (size_t)grid_plane(n) * sizeof(unsigned int));
-    if ((grid_zdim_active() || grid_ydim_active()) && !(eps_map_type == EPS_MAP_TYPE_SPHERE && pb_force_type == PB_FORCE_TYPE_STRESS_TENSOR
-                                && stress_tensor_bc_type == STRESS_TENSOR_BC_TYPE_PBC)) {
-        mpi_fprintf(stderr, "ny != n or nz != n: only eps_map SPHERE + STRESS_TENSOR forces (PBC) are supported\n"); exit(1);
+    if ((grid_zdim_active() || grid_ydim_active()) && !(eps_map_type == EPS_MAP_TYPE_SPHERE
+            && ((pb_force_type == PB_FORCE_TYPE_STRESS_TENSOR && stress_tensor_bc_type == STRESS_TENSOR_BC_TYPE_PBC)
+                || pb_force_type == PB_FORCE_TYPE_PB_ROUX))) {   /* [xy-box patch] q.E (PB_ROUX, w = 0) allowed too */
+        mpi_fprintf(stderr, "ny != n or nz != n: only eps_map SPHERE + STRESS_TENSOR (PBC) or PB_ROUX (w = 0) forces are supported\n"); exit(1);
     }
     if (grid_z_bc() != Z_BC_PBC && eps_map_type != EPS_MAP_TYPE_SPHERE) {
         mpi_fprintf(stderr, "MAZE_Z_BC != pbc: only eps_map SPHERE is supported\n"); exit(1);

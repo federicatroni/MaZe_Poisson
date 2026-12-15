@@ -43,7 +43,8 @@ double compute_force_fd(
 ) {
     int nn3 = num_neigh * 3;
     long int n = n_grid;
-    long int n2 = n * n;
+    const long int ny = grid_ydim(n_grid), nz = grid_zdim(n_grid);   /* [xy-box patch] q.E forces on n x ny x nz */
+    long int n2 = grid_plane(n_grid);
 
     long int i, j, k, jn, in2;
     long int i0, i1, i2;
@@ -56,6 +57,7 @@ double compute_force_fd(
 
     double const h2 = 2.0 * h;
     double const L = n * h;
+    double const Ly = ny * h, Lz = nz * h;
     double px, py, pz, chg;
     
     // Exchange the top and bottom slices
@@ -84,9 +86,9 @@ double compute_force_fd(
             k = neighbors[i1 + 2];
 
             in2 = i * n2;
-            jn = j * n;
+            jn = j * nz;
 
-            qc = chg * g(px - (i+n_start)*h, L, h) * g(py - j*h, L, h) * g(pz - k*h, L, h);
+            qc = chg * g(px - (i+n_start)*h, L, h) * g(py - j*h, Ly, h) * g(pz - k*h, Lz, h);
             sum_q += qc;
             // X
             i1 = (i+1) * n2;
@@ -94,13 +96,13 @@ double compute_force_fd(
             E = (phi[i2 + jn + k] - phi[i1 + jn + k]) / h2;
             forces[j0] += qc * E;
             // Y
-            j1 = ((j+1) % n) * n;
-            j2 = ((j-1 + n) % n) * n;
+            j1 = ((j+1) % ny) * nz;
+            j2 = ((j-1 + ny) % ny) * nz;
             E = (phi[in2 + j2 + k] - phi[in2 + j1 + k]) / h2;
             forces[j0 + 1] += qc * E;
             // Z
-            k1 = ((k+1) % n);
-            k2 = ((k-1 + n) % n);
+            k1 = ((k+1) % nz);
+            k2 = ((k-1 + nz) % nz);
             E = (phi[in2 + jn + k2] - phi[in2 + jn + k1]) / h2;
             forces[j0 + 2] += qc * E;
         }
