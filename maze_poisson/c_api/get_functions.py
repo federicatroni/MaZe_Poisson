@@ -99,6 +99,13 @@ capi.register_function(
     ],
 )
 
+# [z-box] void solver_set_pos(double *pos): overwrite positions (n_p x 3, bohr)
+capi.register_function(
+    'solver_set_pos', None, [
+        npct.ndpointer(dtype=np.float64, ndim=2, flags='C_CONTIGUOUS'),
+    ],
+)
+
 # void get_pos(double *recv) {
 capi.register_function(
     'get_pos', None, [

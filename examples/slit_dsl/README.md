@@ -82,3 +82,11 @@ with the multigrid (the plain CG would be slow with the Dirichlet penalty).
 Check: `tests/slit_zbox/zbox_compare.py` (phi, forces, energies and time per step vs the cubic periodic box); reference results in
 `tests/slit_zbox/results/`. For the 10.05 A graphene slit (PM, eps_perp 3.24, eps_out 1 or 4) Lz = 20 A gives phi and forces within
 ~1e-3 of the 40 A box at 1.7-1.85x speed; Dirichlet and Neumann deviate with opposite signs (images of opposite sign).
+
+## Rectangular box in the plane (2026-12)
+Box Lx x Ly x Lz with the same spacing h along all axes: `L_ang` (= Lx, N = Lx / h nodes) and `N_y` or `L_y_ang` (grid_setting),
+`MAZE_LY` (driver, A); default Ly = Lx. Ly / h must be an integer. Same support as nz != n (list above). The semi-coarsening
+multigrid needs each of N, N_y, N_z to have enough factors of 2 (e.g. 88 x 96 x 40): with N_y = 94 = 2 x 47 the coarsest level stays
+too large and the library stops. Check: `tests/slit_xybox/xybox_check.py` (square/cubic path bit-identical to the previous commit;
+configuration repeated along y or x gives the same forces and twice the energy; x <-> y transposition, static and 30 MD steps:
+all equal to ~1e-13).

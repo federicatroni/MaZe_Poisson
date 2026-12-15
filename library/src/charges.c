@@ -51,13 +51,14 @@ double update_charges(
     long int ni, nj, nk, ni_loc;
     long int i1, i2;
     const long int nz = grid_zdim(n_grid);   /* [z-box patch] */
-    long int n2 = n_grid * nz;
+    long int n2 = grid_plane(n_grid);   /* [xy-box patch] ny * nz */
     long int n3 = n_loc * n2;
 
     double px, py, pz;
 
     double L = n_grid * h;
     const double Lz = nz * h;
+    const double Ly = grid_ydim(n_grid) * h;   /* [xy-box patch] */
     double q_tot = 0.0;
     double chg;
     double app, upd;
@@ -84,7 +85,7 @@ double update_charges(
             }
             nj = neighbors[i2 + j + 1];
             nk = neighbors[i2 + j + 2];
-            app = g(px - ni*h, L, h) * g(py - nj*h, L, h) * g(pz - nk*h, Lz, h);
+            app = g(px - ni*h, L, h) * g(py - nj*h, Ly, h) * g(pz - nk*h, Lz, h);
             upd = chg * app;
             q_tot += upd;
             #pragma omp atomic update
@@ -109,13 +110,14 @@ double update_charges(
     long int ni, nj, nk;
     long int i, i1, i2;
     const long int nz = grid_zdim(n_grid);   /* [z-box patch] */
-    long int n2 = n_grid * nz;
+    long int n2 = grid_plane(n_grid);   /* [xy-box patch] ny * nz */
     long int n3 = n_grid * n2;
 
     double px, py, pz;
 
     double L = n_grid * h;
     const double Lz = nz * h;
+    const double Ly = grid_ydim(n_grid) * h;   /* [xy-box patch] */
     double q_tot = 0.0;
     double chg;
     double app, upd;
@@ -138,7 +140,7 @@ double update_charges(
             ni = neighbors[i2 + j + 0];
             nj = neighbors[i2 + j + 1];
             nk = neighbors[i2 + j + 2];
-            app = g(px - ni*h, L, h) * g(py - nj*h, L, h) * g(pz - nk*h, Lz, h);
+            app = g(px - ni*h, L, h) * g(py - nj*h, Ly, h) * g(pz - nk*h, Lz, h);
             upd = chg * app;
             q_tot += upd;
             #pragma omp atomic update

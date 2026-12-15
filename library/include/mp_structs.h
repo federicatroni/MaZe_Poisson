@@ -58,7 +58,10 @@
 #define Z_BC_PBC 0
 #define Z_BC_DIRICHLET 1
 #define Z_BC_NEUMANN 2
+#define Z_BC_ROBIN 3
 int grid_z_bc(void);
+double grid_z_robin_kappa(void);   /* Robin kappa [1/bohr] (0 if not Robin) */
+double grid_z_robin_leff(void);    /* Robin: distance between the equivalent grounded planes [bohr] */
 
 // Struct typedefs
 typedef struct grid grid;

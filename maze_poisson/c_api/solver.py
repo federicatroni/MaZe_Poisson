@@ -14,6 +14,11 @@ capi.register_function(
     'solver_set_grid_nz', None, [ctypes.c_int],
 )
 
+# [xy-box] void solver_set_grid_ny(int ny): grid nodes along y, call before solver_initialize_grid
+capi.register_function(
+    'solver_set_grid_ny', None, [ctypes.c_int],
+)
+
 # void solverinitialize_grid(int n_grid, double L, double h, double tol, double eps, int grid_type, int precond_type) {
 capi.register_function(
     'solver_initialize_grid', None, [

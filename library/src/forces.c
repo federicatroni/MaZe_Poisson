@@ -16,7 +16,7 @@ static int pbc_grid_index(int idx, int n) {
 
 static long grid_index_3d(int i, int j, int k, int n) {
     const long nz = grid_zdim(n);   /* [z-box patch] */
-    return (long)k + (long)j * nz + (long)i * n * nz;
+    return (long)k + (long)j * nz + (long)i * grid_plane(n);   /* [xy-box patch] i * ny * nz */
 }
 
 // /*
@@ -124,6 +124,7 @@ Compute the particle-particle forces using the tabulated Tosi-Fumi potential
 */
 double compute_tf_forces(int n_p, double L, double *pos, double *params, double r_cut, double *forces) {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     int ip, jp;
     int n_p2 = 2 * n_p;
     long int n_p_pow2 = n_p * n_p;
@@ -161,7 +162,7 @@ double compute_tf_forces(int n_p, double L, double *pos, double *params, double 
             r_mag = app * app;
             r_diff[0] = app;
             app = pos[ip + 1] - pos[jp + 1];
-            app -= L * round(app / L);
+            app -= Ly * round(app / Ly);   /* [xy-box patch] */
             r_diff[1] = app;
             r_mag += app * app;
             app = pos[ip + 2] - pos[jp + 2];
@@ -212,6 +213,7 @@ Compute the particle-particle forces using the tabulated Lennard-Jones potential
 */
 double compute_lj_forces(int n_p, double L, double *pos, double *params, double r_cut, double *forces) {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     int ip, jp;
     int n_p2 = 2 * n_p;
     long int n_p_pow2 = n_p * n_p;
@@ -251,7 +253,7 @@ double compute_lj_forces(int n_p, double L, double *pos, double *params, double 
             r_mag = app * app;
             r_diff[0] = app;
             app = pos[ip + 1] - pos[jp + 1];
-            app -= L * round(app / L);
+            app -= Ly * round(app / Ly);   /* [xy-box patch] */
             r_diff[1] = app;
             r_mag += app * app;
             app = pos[ip + 2] - pos[jp + 2];
@@ -301,6 +303,7 @@ double compute_sphere_pairwise_harmonic_correction(
     const double *charges, const double *pos, const double *radii, double *forces
 ) {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     double correction_energy = 0.0;
     const int size = 3 * n_p;
     const double delta_inv_eps = 1.0 / eps_int - 1.0 / eps_s;
@@ -316,7 +319,7 @@ double compute_sphere_pairwise_harmonic_correction(
                 double r2 = 0.0;
                 for (int k = 0; k < 3; k++) {
                     dr[k] = pos[ip + k] - pos[jp + k];
-                    dr[k] -= (k == 2 ? Lz : L) * round(dr[k] / (k == 2 ? Lz : L));
+                    dr[k] -= (k == 2 ? Lz : (k == 1 ? Ly : L)) * round(dr[k] / (k == 2 ? Lz : (k == 1 ? Ly : L)));
                     r2 += dr[k] * dr[k];
                 }
                 const double r = sqrt(r2);
@@ -375,6 +378,7 @@ double compute_ribar_window_pairwise_correction(
     const double *charges, const double *pos, const double *radii, double *forces
 ) {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     double correction_energy = 0.0;
     const int size = 3 * n_p;
     const double deps_dr_window = (eps_s - eps_int) / window;
@@ -390,7 +394,7 @@ double compute_ribar_window_pairwise_correction(
                 double r2 = 0.0;
                 for (int k = 0; k < 3; k++) {
                     dr[k] = pos[ip + k] - pos[jp + k];
-                    dr[k] -= (k == 2 ? Lz : L) * round(dr[k] / (k == 2 ? Lz : L));
+                    dr[k] -= (k == 2 ? Lz : (k == 1 ? Ly : L)) * round(dr[k] / (k == 2 ? Lz : (k == 1 ? Ly : L)));
                     r2 += dr[k] * dr[k];
                 }
                 const double r = sqrt(r2);
@@ -445,6 +449,7 @@ Compute the particle-particle forces using the SC repulsive potential
 */
 double compute_sc_forces(int n_p, double L, double *pos, double *params, double r_cut, double *forces) {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     int i, j, k, ip, jp;
     double nu, d, B_nu, alpha, beta;
     double potential_energy = 0.0;
@@ -477,7 +482,7 @@ double compute_sc_forces(int n_p, double L, double *pos, double *params, double 
             r_mag = 0.0;
             for (k = 0; k < 3; k++) {
                 app = pos[ip + k] - pos[jp + k];
-                app -= (k == 2 ? Lz : L) * round(app / (k == 2 ? Lz : L));
+                app -= (k == 2 ? Lz : (k == 1 ? Ly : L)) * round(app / (k == 2 ? Lz : (k == 1 ? Ly : L)));
                 r_mag += app * app;
                 r_diff[k] = app;
             }
@@ -512,6 +517,7 @@ double compute_sc_forces_pairwise(
     double *params, double r_cut, double *forces
 ) {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     const int size = n_p * 3;
     double potential_energy = 0.0;
     memset(forces, 0, size * sizeof(double));
@@ -527,7 +533,7 @@ double compute_sc_forces_pairwise(
                 double r2 = 0.0;
                 for (int k = 0; k < 3; k++) {
                     double delta = pos[ip + k] - pos[jp + k];
-                    delta -= (k == 2 ? Lz : L) * round(delta / (k == 2 ? Lz : L));
+                    delta -= (k == 2 ? Lz : (k == 1 ? Ly : L)) * round(delta / (k == 2 ? Lz : (k == 1 ? Ly : L)));
                     r_diff[k] = delta;
                     r2 += delta * delta;
                 }
@@ -738,7 +744,7 @@ Faces at least one cell away from any cavity are unchanged: this only touches th
 faces whose 10-node stencil sees a cavity node.
 */
 typedef struct {
-    int n, nz;   /* [z-box patch] nz nodes along z */
+    int n, ny, nz;   /* [z-box patch] nz nodes along z; [xy-box patch] ny along y */
     const double *phi;
     const unsigned int *region;
     const double *eps[3];
@@ -749,7 +755,7 @@ typedef struct {
 static long st_ss_idx(const st_ss_ctx *c, const int q[3]) {
     // q[0] is the local slab index (ghost slices at -1 and n_loc are valid), j
     // and k wrap periodically.
-    return grid_index_3d(q[0], pbc_grid_index(q[1], c->n), pbc_grid_index(q[2], c->nz), c->n);
+    return grid_index_3d(q[0], pbc_grid_index(q[1], c->ny), pbc_grid_index(q[2], c->nz), c->n);
 }
 
 static int st_ss_inside(const st_ss_ctx *c, const int q[3]) {
@@ -832,7 +838,7 @@ void compute_stress_tensor_forces_pbc(
     if (eps_z != NULL) mpi_grid_exchange_bot_top(eps_z, n_loc, n);
 
     st_ss_ctx ctx;
-    ctx.n = n; ctx.nz = nz; ctx.phi = phi; ctx.region = region;
+    ctx.n = n; ctx.ny = grid_ydim(n); ctx.nz = nz; ctx.phi = phi; ctx.region = region;
     ctx.eps[0] = eps_x; ctx.eps[1] = eps_y; ctx.eps[2] = eps_z;
     ctx.eps_s = eps_s; ctx.eps_m = eps_int; ctx.h = h;
     ctx.eps_bg[0] = eps_s; ctx.eps_bg[1] = eps_s; ctx.eps_bg[2] = eps_perp;
@@ -863,7 +869,7 @@ void compute_stress_tensor_forces_pbc(
             const int i = pbc_grid_index(ip + di, n) - n_start; // Local index
             if (i < 0 || i >= n_loc) continue;
             for (int dj = -num_points_min; dj <= num_points_min; dj++) {
-                const int j = pbc_grid_index(jp + dj, n);
+                const int j = pbc_grid_index(jp + dj, ctx.ny);   /* [xy-box patch] */
                 for (int dk = -num_points_min; dk <= num_points_min; dk++) {
                     // V_i is contained in the integration ball of i, so this only
                     // bounds the cost of the loop: it excludes no node of V_i.

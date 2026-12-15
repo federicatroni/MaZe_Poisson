@@ -120,7 +120,7 @@ void r_block(integrator *integrator, particles *p) {
         ni = i * 3;
         for (int j = 0; j < 3; j++) {
             app = pos[ni + j] + c2 * dt * vel[ni + j];
-            const double Lj = (j == 2) ? Lz : L;
+            const double Lj = (j == 2) ? Lz : (j == 1 ? grid_Ly(L) : L);   /* [xy-box patch] */
             if (app < 0) {
                 pos[ni + j] = app + Lj;
             } else if (app >= Lj) {

@@ -25,7 +25,7 @@ static int pb_operator_has_constant_zero_mode(const grid *g) {
        identically zero, so adding a constant to the potential changes no
        physical field and belongs to the null space of the operator. */
     return g->pb_enabled && g->kbar2 == 0.0 && !electrode_active()   /* [electrode patch] k2 > 0 in the electrodes */
-        && grid_z_bc() != Z_BC_DIRICHLET;                                /* [z-box patch] phi = 0 on the z boundary plane */
+        && grid_z_bc() != Z_BC_DIRICHLET && grid_z_bc() != Z_BC_ROBIN;                                /* [z-box patch] phi = 0 on the z boundary plane */
 }
 
 static void center_pb_verlet_fields(grid *g) {

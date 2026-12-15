@@ -178,7 +178,7 @@ class RestartFieldCSVOutputFile(CSVOutputFile):
     headers = ['phi_prev', 'phi']
     def get_data(self, iter: int, solver):
         df = pd.DataFrame()
-        tmp = np.empty((solver.N, solver.N, solver.N_z), dtype=np.float64)
+        tmp = np.empty((solver.N, solver.N_y, solver.N_z), dtype=np.float64)
         capi.get_field(tmp)
         df['phi'] = tmp.flatten()
         capi.get_field_prev(tmp)
@@ -191,9 +191,9 @@ class EpsMapCSVOutputFile(CSVOutputFile):
     headers = ['iter', 'eps_x', 'eps_y', 'eps_z']
     def get_data(self, iter, solver):
         df = pd.DataFrame()
-        tmp_x = np.empty((solver.N, solver.N, solver.N_z), dtype=np.float64)
-        tmp_y = np.empty((solver.N, solver.N, solver.N_z), dtype=np.float64)
-        tmp_z = np.empty((solver.N, solver.N, solver.N_z), dtype=np.float64)
+        tmp_x = np.empty((solver.N, solver.N_y, solver.N_z), dtype=np.float64)
+        tmp_y = np.empty((solver.N, solver.N_y, solver.N_z), dtype=np.float64)
+        tmp_z = np.empty((solver.N, solver.N_y, solver.N_z), dtype=np.float64)
         capi.get_eps_map(tmp_x, tmp_y, tmp_z)
 
         df['eps_x'] = tmp_x.flatten()

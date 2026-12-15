@@ -234,7 +234,7 @@ void particles_init_potential_tf(particles *p, double *pot_params) {
 
     p->tf_params = (double *)malloc(7 * np2 * sizeof(double));
 
-    double r_cut = p->L / 2.0;
+    double r_cut = 0.5 * fmin(p->L, grid_Ly(p->L));   /* [xy-box patch] half the shortest in-plane side */
     p->r_cut = r_cut;
     double r_cut_6 = pow(r_cut, 6);
     double r_cut_7 = r_cut_6 * r_cut;
@@ -283,7 +283,7 @@ void particles_init_potential_lj(particles *p, double *pot_params) {
 
     p->lj_params = (double *)malloc(4 * np2 * sizeof(double));
 
-    double r_cut = p->L / 2.0;
+    double r_cut = 0.5 * fmin(p->L, grid_Ly(p->L));   /* [xy-box patch] half the shortest in-plane side */
     p->r_cut = r_cut;
     
     long int in, inj, idx;
@@ -324,7 +324,7 @@ void particles_init_potential_sc(particles *p, double *pot_params) {
         exit(1);
     }
 
-    p->r_cut = 0.5 * p->L;
+    p->r_cut = 0.5 * fmin(p->L, grid_Ly(p->L));   /* [xy-box patch] */
     const double r_cut = p->r_cut;
     for (long int pair = 0; pair < n_pairs; pair++) {
         const long int input_idx = 3 * pair;
@@ -368,7 +368,7 @@ void particles_update_nearest_neighbors_cic(particles *p) {
         nk = (int)floor(pos[i0 + 2] / h);
 
         nip = (ni + 1) % n;
-        njp = (nj + 1) % n;
+        njp = (nj + 1) % grid_ydim(n);   /* [xy-box patch] */
         nkp = (nk + 1) % grid_zdim(n);   /* [z-box patch] */
 
         for (int j = 0; j < 24; j += 3) {
@@ -421,7 +421,7 @@ void particles_update_nearest_neighbors_spline(particles *p) {
         for (int a=-1; a <= 2; a++) {
             nip = (ni + a + n) % n;
             for (int b=-1; b <= 2; b++) {
-                njp = (nj + b + n) % n;
+                njp = (nj + b + grid_ydim(n)) % grid_ydim(n);   /* [xy-box patch] */
                 for (int c=-1; c <= 2; c++) {
                     nkp = (nk + c + grid_zdim(n)) % grid_zdim(n);   /* [z-box patch] */
 
@@ -574,10 +574,12 @@ static double compute_slab_correction(particles *p, double *forces) {
      * slab only); reduces to 2 pi M_z^2/(eps_perp V) for eps_o = eps_perp. */
     double szc, sH, seo, epsz_eff = epp;
     if (slab_eps_active(&szc, &sH, &seo)) {
-        const double Linv = 2.0 * sH / epp + (Lz - 2.0 * sH) / seo;
+        /* [z-box patch] Robin faces: the k = 0 mode sees grounded planes 1/kappa beyond the faces */
+        const double Lk0 = (grid_z_bc() == Z_BC_ROBIN) ? grid_z_robin_leff() : Lz;
+        const double Linv = 2.0 * sH / epp + (Lk0 - 2.0 * sH) / seo;
         epsz_eff = epp * epp * Linv / Lz;
     }
-    const double V = p->L * p->L * Lz;
+    const double V = p->L * grid_Ly(p->L) * Lz;   /* [xy-box patch] Lx Ly Lz */
     double Mz = 0.0;
     for (int i = 0; i < p->n_p; i++) {
         double dz = p->pos[3 * i + 2] - wall_zc; dz -= grid_Lz(p->L) * round(dz / grid_Lz(p->L));
@@ -1067,6 +1069,7 @@ double particles_compute_forces_pb_stress_tensor(particles *p, grid *g) {
     double non_polar_energy = 0.0;
 
     if (g->nonpolar_enabled) {
+        if (grid_ydim_active() || grid_zdim_active()) { mpi_fprintf(stderr, "nonpolar forces: not supported with ny, nz != n\n"); exit(1); }
         // Call the Roux method directly to avoid infinite recursion:
         // particles_compute_forces_pb would re-dispatch to this function.
         non_polar_energy = particles_compute_forces_pb_roux(p, g);

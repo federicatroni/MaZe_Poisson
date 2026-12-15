@@ -57,9 +57,10 @@ static int solve_sphere_edge(double dx, double dy, double dz,
 int is_in_molecule_sphere(const particles *p, double x, double y, double z, double L)
 {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     for (int ip = 0; ip < p->n_p; ip++) {
         double dx = min_image_1d(x - p->pos[ip * 3 + 0], L);
-        double dy = min_image_1d(y - p->pos[ip * 3 + 1], L);
+        double dy = min_image_1d(y - p->pos[ip * 3 + 1], Ly);
         double dz = min_image_1d(z - p->pos[ip * 3 + 2], Lz);
         double r  = p->solv_radii[ip];
         if (dx*dx + dy*dy + dz*dz <= r*r) return 1;
@@ -114,12 +115,13 @@ double sphere_edge_fraction(const particles *p,
     double h, int dir, double L)
 {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     double lo[MAX_SPHERE_ATOMS], hi[MAX_SPHERE_ATOMS];
     int n_intervals = 0;
 
     for (int ip = 0; ip < p->n_p && n_intervals < MAX_SPHERE_ATOMS; ip++) {
         double dx = min_image_1d(x0 - p->pos[ip * 3 + 0], L);
-        double dy = min_image_1d(y0 - p->pos[ip * 3 + 1], L);
+        double dy = min_image_1d(y0 - p->pos[ip * 3 + 1], Ly);
         double dz = min_image_1d(z0 - p->pos[ip * 3 + 2], Lz);
         double r  = p->solv_radii[ip];
 
@@ -186,13 +188,14 @@ void sphere_edge_fractions3(const particles *p,
     double h, double L, double *frac)
 {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     double lo[3][MAX_SPHERE_ATOMS], hi[3][MAX_SPHERE_ATOMS];
     int n_int[3] = {0, 0, 0};
 
     for (int ip = 0; ip < p->n_p && ip < MAX_SPHERE_ATOMS; ip++) {
         double d[3];
         d[0] = min_image_1d(x0 - p->pos[ip * 3 + 0], L);
-        d[1] = min_image_1d(y0 - p->pos[ip * 3 + 1], L);
+        d[1] = min_image_1d(y0 - p->pos[ip * 3 + 1], Ly);
         d[2] = min_image_1d(z0 - p->pos[ip * 3 + 2], Lz);
         edge_add_sphere(d, p->solv_radii[ip], h, lo, hi, n_int);
     }
@@ -212,10 +215,11 @@ void sphere_line_eval_cand(const particles *p, double x, double y, double h, dou
     unsigned int *inside, double *frac_x, double *frac_y, double *frac_z)
 {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     double cdx[MAX_SPHERE_ATOMS], cdy[MAX_SPHERE_ATOMS];
     for (int c = 0; c < nc; c++) {
         cdx[c] = min_image_1d(x - p->pos[cand[c] * 3 + 0], L);
-        cdy[c] = min_image_1d(y - p->pos[cand[c] * 3 + 1], L);
+        cdy[c] = min_image_1d(y - p->pos[cand[c] * 3 + 1], Ly);
     }
 
     for (int k = 0; k < n; k++) {
@@ -256,13 +260,15 @@ int sphere_build_line_candidates(const particles *p, int n, int n_local, int n_s
     double h, double L, int **offsets_out, int **cand_out)
 {
     const double margin = 1.000001;
-    const long n_lines = (long)n_local * n;
+    const int ny = grid_ydim(n);          /* [xy-box patch] rows along y */
+    const double Ly = grid_Ly(L);
+    const long n_lines = (long)n_local * ny;
     int *offsets = (int *)calloc((size_t)n_lines + 1, sizeof(int));
     int *fillpos = (int *)malloc((size_t)(n_lines + 1) * sizeof(int));
     int *gi = (int *)malloc((size_t)n * sizeof(int));
-    int *gj = (int *)malloc((size_t)n * sizeof(int));
+    int *gj = (int *)malloc((size_t)ny * sizeof(int));
     double *dxv = (double *)malloc((size_t)n * sizeof(double));
-    double *dyv = (double *)malloc((size_t)n * sizeof(double));
+    double *dyv = (double *)malloc((size_t)ny * sizeof(double));
     int *cand = NULL;
     int status = 0;
 
@@ -285,20 +291,24 @@ int sphere_build_line_candidates(const particles *p, int n, int n_local, int n_s
             const int span = (int)ceil((r + h) * margin / h) + 1;
 
             int ni, nj;
+            const int iq = (int)floor(px / h), jq = (int)floor(py / h);
             if (2 * span + 1 >= n) {           /* box wider than the grid: visit everything */
-                ni = nj = n;
-                for (int t = 0; t < n; t++) { gi[t] = t; gj[t] = t; }
+                ni = n;
+                for (int t = 0; t < n; t++) gi[t] = t;
             } else {
-                const int iq = (int)floor(px / h), jq = (int)floor(py / h);
-                ni = nj = 2 * span + 1;
-                for (int t = 0; t < ni; t++) {
-                    gi[t] = (((iq - span + t) % n) + n) % n;
-                    gj[t] = (((jq - span + t) % n) + n) % n;
-                }
+                ni = 2 * span + 1;
+                for (int t = 0; t < ni; t++) gi[t] = (((iq - span + t) % n) + n) % n;
+            }
+            if (2 * span + 1 >= ny) {          /* [xy-box patch] same along y with ny rows */
+                nj = ny;
+                for (int t = 0; t < ny; t++) gj[t] = t;
+            } else {
+                nj = 2 * span + 1;
+                for (int t = 0; t < nj; t++) gj[t] = (((jq - span + t) % ny) + ny) % ny;
             }
             /* per-plane / per-row displacements, computed exactly as the per-node code does */
             for (int a = 0; a < ni; a++) dxv[a] = min_image_1d(gi[a] * h - px, L);
-            for (int b = 0; b < nj; b++) dyv[b] = min_image_1d(gj[b] * h - py, L);
+            for (int b = 0; b < nj; b++) dyv[b] = min_image_1d(gj[b] * h - py, Ly);
 
             for (int a = 0; a < ni; a++) {
                 const int il = gi[a] - n_start;
@@ -308,7 +318,7 @@ int sphere_build_line_candidates(const particles *p, int n, int n_local, int n_s
                 for (int b = 0; b < nj; b++) {
                     const double dy = dyv[b];
                     if (dy > r * margin || dy < -(r + h) * margin) continue;
-                    const long l = (long)il * n + gj[b];
+                    const long l = (long)il * ny + gj[b];
                     if (pass == 0) offsets[l]++;
                     else cand[fillpos[l]++] = ip;
                 }
@@ -342,13 +352,14 @@ int sphere_edge_surface_inters(
     int max_inters)
 {
     const double Lz = grid_Lz(L);   /* [z-box patch] z period */
+    const double Ly = grid_Ly(L);   /* [xy-box patch] y period */
     SphereEvent events[MAX_EVENTS];
     int n_events     = 0;
     int initial_count = 0; /* Number of spheres containing the start point (t=0). */
 
     for (int ip = 0; ip < p->n_p && n_events + 2 <= MAX_EVENTS; ip++) {
         double dx = min_image_1d(x0 - p->pos[ip * 3 + 0], L);
-        double dy = min_image_1d(y0 - p->pos[ip * 3 + 1], L);
+        double dy = min_image_1d(y0 - p->pos[ip * 3 + 1], Ly);
         double dz = min_image_1d(z0 - p->pos[ip * 3 + 2], Lz);
         double r  = p->solv_radii[ip];
 
@@ -427,8 +438,8 @@ int sphere_edge_surface_inters(
             double r  = p->solv_radii[ip];
 
             double npx = min_image_1d(px - cx, L);
-            double npy = min_image_1d(py - cy, L);
-            double npz = min_image_1d(pz - cz, L);
+            double npy = min_image_1d(py - cy, Ly);
+            double npz = min_image_1d(pz - cz, Lz);
             double inv_r = 1.0 / r;
 
             t_out [n_found] = t;

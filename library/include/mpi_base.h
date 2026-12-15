@@ -55,5 +55,10 @@ int grid_zdim_active(void);
 int grid_zdim(int s2);
 long int grid_plane(int s2);
 double grid_Lz(double L);
+/* [xy-box patch] ny != n along y (see mpi_base.c) */
+void grid_set_ydim(int n, int ny, double h);
+int grid_ydim_active(void);
+int grid_ydim(int s2);
+double grid_Ly(double L);
 
 #endif

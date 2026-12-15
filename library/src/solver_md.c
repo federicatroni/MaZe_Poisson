@@ -40,11 +40,15 @@ void solver_initialize() {
 /* [z-box patch 2026-12] number of grid nodes along z (same h): call before solver_initialize_grid; 0 or n_grid = cubic */
 static int pending_nz = 0;
 void solver_set_grid_nz(int nz) { pending_nz = nz; }
+/* [xy-box patch 2026-12] number of grid nodes along y (same h): call before solver_initialize_grid; 0 or n_grid = square */
+static int pending_ny = 0;
+void solver_set_grid_ny(int ny) { pending_ny = ny; }
 
 void solver_initialize_grid(
     int n_grid, double L, double h, double tol, double eps, double eps_int, int grid_type, int precond_type
 ) {
     grid_set_zdim(n_grid, pending_nz, h);
+    grid_set_ydim(n_grid, pending_ny, h);
     g_grid = grid_init(n_grid, L, h, tol, eps, eps_int, grid_type, precond_type);
 }
 
@@ -293,6 +297,11 @@ void solver_finalize() {
     }
 
     cleanup_mpi();
+}
+
+/* [z-box patch 2026-12] overwrite the particle positions (n_p x 3, bohr), e.g. to evaluate frames of a trajectory */
+void solver_set_pos(double *pos) {
+    memcpy(g_particles->pos, pos, g_particles->n_p * 3 * sizeof(double));
 }
 
 void get_pos(double *recv) {

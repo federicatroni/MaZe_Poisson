@@ -1,8 +1,10 @@
-"""Slit with a shorter box along z and/or non-periodic z boundaries: accuracy and cost vs the cubic periodic reference.
+"""Slit with a shorter box along z and/or non-periodic z boundaries: accuracy and cost.
 
 Cases (each in its own process, the C library keeps one global grid):
-  ref         cubic box L = 40 A, MAZE_Z_BC=pbc + slab correction (production setup)
-  Lz, bc      box 40 x 40 x Lz, MAZE_Z_BC = pbc | dirichlet | neumann (slab correction on for pbc/dirichlet, off for neumann)
+  Lz, bc      box 40 x 40 x Lz, MAZE_Z_BC = pbc | dirichlet | neumann | robin (slab correction skipped for neumann)
+  reference   accuracy: the tallest box (--ref-lz, default 80 A) with --ref-bc (default neumann); the other two boundary
+              conditions at that Lz show how converged the reference is.
+  baseline    speed-up: the production setup, cubic 40 A box, periodic z + slab correction.
 The slit (|z - Lz/2| < H, uniaxial eps_par/eps_perp, eps_out outside) and the ions are the same in every case: the
 configuration is shifted by (Lz - 40)/2 along z, a whole number of grid planes.
 
@@ -16,7 +18,8 @@ Static check (one configuration, tol 1e-7):
   E      = V_elec + V_notelec (walls + ion-ion + slab correction): E - E_ref in kT
 Timing: Verlet MD (no thermostat) at the production tolerance (tol 1e-5): mean wall time per step and multigrid cycles.
 
-Usage: python3 zbox_compare.py [--model point|cav] [--eps-out 1] [--eps-perp 3.24] [--lz 20,24,30,40] [--steps 50]
+Usage: python3 zbox_compare.py [--model point|cav] [--eps-out 1] [--eps-perp 3.24] [--lz 12,20,24,30,40] [--ref-lz 80] [--ref-bc neumann]
+                               [--bcs pbc,dirichlet,neumann,robin] [--reuse] [--steps 50]
                                [--threads 4] [--out results_dir]
 Needs the library built in maze_poisson/libmaze_poisson.so. Writes <out>/summary.md (default out/, git-ignored; reference results in results/)."""
 import argparse, json, os, subprocess, sys, time
@@ -66,8 +69,14 @@ def run_case(a):
     from maze_poisson.c_api import capi
 
     wd = os.path.join(a.out, 'work_' + a.tag); os.makedirs(wd, exist_ok=True)
-    pos, typ = make_config()
-    pos[:, 2] += (a.lz - L_REF) / 2
+    if a.frames:   # frames of a trajectory: pos [nf, n_p, 3] in A (40 A box, slit at z = 20 A), types 'P'/'M'
+        fr = np.load(a.frames); frames = fr['pos'].copy(); typ = [str(t) for t in fr['types']]
+        frames[:, :, :2] %= L_REF
+        frames[:, :, 2] += (a.lz - L_REF) / 2
+        pos = frames[0].copy()
+    else:
+        pos, typ = make_config()
+        pos[:, 2] += (a.lz - L_REF) / 2
     with open(f'{wd}/start.csv', 'w') as f:
         f.write('type,x,y,z,vx,vy,vz\n')
         rng = np.random.default_rng(11)
@@ -102,6 +111,22 @@ def run_case(a):
         json.dump(dict(t_step=float(np.median(ts)), t_step_mean=float(np.mean(ts)), mg_cycles=float(np.mean(its)),
                        pos_end=p_end.tolist()), open(f'{a.out}/{a.tag}_md.json', 'w'))
         return
+    zc = a.lz / 2; k = np.arange(nz) * H_GRID
+    sl = np.abs(k - zc) <= SLIT_H + 1e-9
+    if a.frames:   # ---- static solve at tol 1e-7 on every frame ----
+        Ft, Fe, Es, PH = [], [], [], []
+        for x in frames:
+            capi.solver_set_pos(np.ascontiguousarray(x / A0))
+            s.update_charges(); s.update_eps_k2(); s.initialize_field(); s.compute_forces()
+            f = np.empty((len(typ), 3)); capi.get_fcs_tot(f); Ft.append(f)
+            f = np.empty((len(typ), 3)); capi.get_fcs_elec(f); Fe.append(f)
+            Es.append(capi.get_energy_elec() + s.potential_notelec)
+            phi = np.empty((N, N, nz)); capi.get_field(phi)
+            PH.append((phi[:, :, sl] - phi[:, :, sl].mean(axis=(0, 1), keepdims=True)).astype(np.float32))
+        np.savez(f'{wd}/frames_out.npz', F_tot=np.array(Ft), F_elec=np.array(Fe), E=np.array(Es), phit=np.array(PH))
+        json.dump(dict(tag=a.tag, lz=a.lz, bc=a.bc, nz=nz, points=N * N * nz, n_frames=len(frames)),
+                  open(f'{a.out}/{a.tag}_static.json', 'w'))
+        return
     # ---- static solve at tol 1e-7 ----
     t0 = time.perf_counter()
     s.update_charges(); s.update_eps_k2(); s.initialize_field()
@@ -110,18 +135,48 @@ def run_case(a):
     phi = np.empty((N, N, nz)); capi.get_field(phi)
     F = np.empty((len(typ), 3)); capi.get_fcs_tot(F); F = F.ravel()
     E = capi.get_energy_elec() + s.potential_notelec
-    zc = a.lz / 2; k = np.arange(nz) * H_GRID
-    sl = np.abs(k - zc) <= SLIT_H + 1e-9
     phit = phi[:, :, sl] - phi[:, :, sl].mean(axis=(0, 1), keepdims=True)
     np.save(f'{wd}/phit.npy', phit)
     json.dump(dict(tag=a.tag, lz=a.lz, bc=a.bc, nz=nz, points=N * N * nz, t_init=t_init, F=F.tolist(), E=E),
               open(f'{a.out}/{a.tag}_static.json', 'w'))
 
 
+def frames_summary(a, cases, rtag):
+    """Per frame: e_tot = max|F - F_ref| / rms(F_ref, total force), e_el = max|F - F_ref| / rms(F_elec_ref) (stress-tensor
+    electrostatic force of the reference; walls and ion-ion terms are identical in all cases and cancel in F - F_ref),
+    phi_t relative rms. Mean and max over the frames."""
+    ref = np.load(f'{a.out}/work_{rtag}/frames_out.npz')
+    rows, res = [], {}
+    for t, lz, bc in cases:
+        d = np.load(f'{a.out}/work_{t}/frames_out.npz')
+        dF = np.abs(d['F_tot'] - ref['F_tot']).max(axis=(1, 2))
+        e_tot = dF / np.sqrt((ref['F_tot'] ** 2).mean(axis=(1, 2)))
+        e_el = dF / np.sqrt((ref['F_elec'] ** 2).mean(axis=(1, 2)))
+        dph = d['phit'].astype(float) - ref['phit']
+        e_phi = np.sqrt((dph ** 2).mean(axis=(1, 2, 3)) / (ref['phit'].astype(float) ** 2).mean(axis=(1, 2, 3)))
+        dE = (d['E'] - ref['E']) / KT_HA
+        res[t] = dict(lz=lz, bc=bc, e_tot=e_tot.tolist(), e_el=e_el.tolist(), e_phi=e_phi.tolist(), dE=dE.tolist())
+        rows.append([t, f'{lz:g}', bc, f'{e_tot.mean():.1e}', f'{e_tot.max():.1e}', f'{e_el.mean():.1e}', f'{e_el.max():.1e}',
+                     f'{e_phi.mean():.1e}', f'{np.abs(dE).mean():.1e}', f'{np.abs(dE).max():.1e}'])
+    json.dump(res, open(f'{a.out}/frames_summary.json', 'w'))
+    head = ['case', 'Lz [A]', 'z BC', 'F err/rms(F_tot) mean', 'max', 'F err/rms(F_elec) mean', 'max', 'phi_t rel rms mean',
+            '|dE| [kT] mean', 'max']
+    nf = len(ref['E'])
+    md = [f"# z-box comparison on {nf} trajectory frames: model {a.model}, eps_perp {a.eps_perp}, eps_par {EPS_PAR}, eps_out {a.eps_out}\n",
+          f'Reference: {rtag}. Per frame: max over ions and components of |F - F_ref|, divided by the rms of the total (or of the '
+          'stress-tensor electrostatic) reference force; then mean and max over the frames.\n',
+          '| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)] + ['| ' + ' | '.join(x) + ' |' for x in rows]
+    open(f'{a.out}/summary.md', 'w').write('\n'.join(md) + '\n')
+    print('\n'.join(md))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--model', default='point'); ap.add_argument('--eps-out', type=float, default=1.0)
-    ap.add_argument('--eps-perp', type=float, default=3.24); ap.add_argument('--lz', default='20,24,30,40')
+    ap.add_argument('--eps-perp', type=float, default=3.24); ap.add_argument('--lz', default='12,20,24,30,40')
+    ap.add_argument('--ref-lz', type=float, default=80.0); ap.add_argument('--ref-bc', default='neumann')
+    ap.add_argument('--bcs', default='pbc,dirichlet,neumann,robin'); ap.add_argument('--reuse', action='store_true')
+    ap.add_argument('--frames', default=None, help='npz with pos [nf, n_p, 3] (A, 40 A box) and types: static check on every frame, no MD')
     ap.add_argument('--steps', type=int, default=50); ap.add_argument('--threads', type=int, default=4)
     ap.add_argument('--out', default=os.path.join(HERE, 'out'))
     ap.add_argument('--case', action='store_true'); ap.add_argument('--bc', default='pbc')
@@ -130,22 +185,28 @@ def main():
     if a.case:
         a.lz = a.lz1; run_case(a); return
     os.makedirs(a.out, exist_ok=True)
-    cases = [('ref', 40.0, 'pbc')]
-    for lz in sorted({float(x) for x in a.lz.split(',')}, reverse=True):
-        for bc in ('pbc', 'dirichlet', 'neumann'):
-            if (lz, bc) != (40.0, 'pbc'):
-                cases.append((f'Lz{lz:g}_{bc}', lz, bc))
+    lzs = sorted({float(x) for x in a.lz.split(',')} | {a.ref_lz, L_REF}, reverse=True)
+    cases = [(f'Lz{lz:g}_{bc}', lz, bc) for lz in lzs for bc in a.bcs.split(',')]
+    rtag, btag = f'Lz{a.ref_lz:g}_{a.ref_bc}', f'Lz{L_REF:g}_pbc'
     for tag, lz, bc in cases:
         for phase in ('static', 'md'):
+            if a.reuse and os.path.exists(f'{a.out}/{tag}_{phase}.json'):
+                continue
             print(f'running {tag} ({phase}) ...', flush=True)
+            if a.frames and phase == 'md':
+                continue
             cmd = [sys.executable, os.path.abspath(__file__), '--case', '--phase', phase, '--tag', tag, '--lz1', str(lz),
                    '--bc', bc, '--model', a.model, '--eps-out', str(a.eps_out), '--eps-perp', str(a.eps_perp),
                    '--steps', str(a.steps), '--threads', str(a.threads), '--out', a.out]
+            if a.frames:
+                cmd += ['--frames', os.path.abspath(a.frames)]
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode != 0 or not os.path.exists(f'{a.out}/{tag}_{phase}.json'):
                 print(r.stdout[-2000:], r.stderr[-3000:]); sys.exit(f'case {tag} ({phase}) failed')
+    if a.frames:
+        frames_summary(a, cases, rtag); return
     R = {t: {**json.load(open(f'{a.out}/{t}_static.json')), **json.load(open(f'{a.out}/{t}_md.json'))} for t, _, _ in cases}
-    ref = R['ref']; Fr = np.array(ref['F']); phr = np.load(f'{a.out}/work_ref/phit.npy')
+    ref = R[rtag]; base = R[btag]; Fr = np.array(ref['F']); phr = np.load(f'{a.out}/work_{rtag}/phit.npy')
     Pr = np.array(ref['pos_end'])
     rows = []
     for t, lz, bc in cases:
@@ -156,11 +217,11 @@ def main():
                      f"{np.abs(dph).max() / np.abs(phr).max():.1e}", f"{np.sqrt((dph ** 2).mean() / (phr ** 2).mean()):.1e}",
                      f"{np.abs(F - Fr).max() / np.sqrt((Fr ** 2).mean()):.1e}", f"{(r['E'] - ref['E']) / KT_HA:+.1e}",
                      f"{np.abs(dpos).max():.1e}",
-                     f"{r['t_init']:.2f}", f"{1e3 * r['t_step']:.0f}", f"{r['mg_cycles']:.1f}", f"{ref['t_step'] / r['t_step']:.2f}x"])
+                     f"{r['t_init']:.2f}", f"{1e3 * r['t_step']:.0f}", f"{r['mg_cycles']:.1f}", f"{base['t_step'] / r['t_step']:.2f}x"])
     head = ['case', 'Lz [A]', 'z BC', 'nz', 'nodes', 'phi_t rel max', 'phi_t rel rms', 'F max/rms', 'dE [kT]',
-            f"|dr| after {a.steps} steps [A]", 'init solve [s]', 'step [ms]', 'MG cycles/step', 'speed-up']
+            f"|dr| after {a.steps} steps [A]", 'init solve [s]', 'step [ms]', 'MG cycles/step', 'speed-up vs 40 A pbc']
     md = [f"# z-box comparison: model {a.model}, eps_perp {a.eps_perp}, eps_par {EPS_PAR}, eps_out {a.eps_out}, slit H {SLIT_H} A, "
-          f"h {H_GRID} A, {a.threads} threads\n", 'Reference: cubic 40 A box, periodic z + slab correction. '
+          f"h {H_GRID} A, {a.threads} threads\n", f'Accuracy reference: {rtag} (40 x 40 x {a.ref_lz:g} A, z BC {a.ref_bc}). Speed-up vs the production setup {btag} (cubic, periodic + slab correction). '
           'phi_t = phi minus its xy-plane mean, on the planes inside the slit. Step time = median over the MD steps (tol 1e-5).\n',
           '| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)] + ['| ' + ' | '.join(x) + ' |' for x in rows]
     open(f'{a.out}/summary.md', 'w').write('\n'.join(md) + '\n')

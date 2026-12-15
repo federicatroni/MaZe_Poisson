@@ -94,11 +94,12 @@ EXTERN_C void laplace_filter_pb(
 
     // Precompute neighbor indices for periodic BCs in j and k
     const int nz = grid_zdim(size2);   /* [z-box patch] row length along z */
-    int jprev[size2];
-    int jnext[size2];
-    for (int t = 0; t < size2; ++t) {
-        jprev[t] = ((t - 1 + size2) % size2) * nz;
-        jnext[t] = ((t + 1) % size2) * nz;
+    const int ny = grid_ydim(size2);   /* [xy-box patch] rows along y */
+    int jprev[ny];
+    int jnext[ny];
+    for (int t = 0; t < ny; ++t) {
+        jprev[t] = ((t - 1 + ny) % ny) * nz;
+        jnext[t] = ((t + 1) % ny) * nz;
     }
 
     // Exchange the top and bottom slices
@@ -110,7 +111,7 @@ EXTERN_C void laplace_filter_pb(
     #pragma omp parallel for if(size1 * n2 >= 40000)
     for (i = 0; i < size1; i++) {
         const long ii0 = i * n2;
-        for (j = 0; j < size2; j++) {
+        for (j = 0; j < ny; j++) {
             const long c = ii0 + j * nz;
             pb_stencil_row(
                 u, eps_x, eps_y, eps_z, k2_screen,
@@ -139,11 +140,12 @@ EXTERN_C void laplace_filter_pb_residual(
     }
 
     const int nz = grid_zdim(size2);   /* [z-box patch] row length along z */
-    int jprev[size2];
-    int jnext[size2];
-    for (int t = 0; t < size2; ++t) {
-        jprev[t] = ((t - 1 + size2) % size2) * nz;
-        jnext[t] = ((t + 1) % size2) * nz;
+    const int ny = grid_ydim(size2);   /* [xy-box patch] rows along y */
+    int jprev[ny];
+    int jnext[ny];
+    for (int t = 0; t < ny; ++t) {
+        jprev[t] = ((t - 1 + ny) % ny) * nz;
+        jnext[t] = ((t + 1) % ny) * nz;
     }
 
     mpi_grid_exchange_bot_top(u, size1, size2);
@@ -155,7 +157,7 @@ EXTERN_C void laplace_filter_pb_residual(
     for (long int i = 0; i < size1; i++) {
         const long int i0 = i * n2;
         double row[nz];
-        for (long int j = 0; j < size2; j++) {
+        for (long int j = 0; j < ny; j++) {
             const long c = i0 + j * nz;
             pb_stencil_row(
                 u, eps_x, eps_y, eps_z, k2_screen,

@@ -307,8 +307,24 @@ void grid_set_zdim(int n, int nz, double h) {
 }
 int grid_zdim_active(void) { return g_zdim_nz > 0; }
 int grid_zdim(int s2) { return (g_zdim_nz > 0 && s2 == g_zdim_ny) ? g_zdim_nz : s2; }
-long int grid_plane(int s2) { return (long int)s2 * grid_zdim(s2); }
 double grid_Lz(double L) {
     if (g_zdim_nz > 0 && fabs(L - g_zdim_ny * g_zdim_h) <= 1e-9 * L) return g_zdim_nz * g_zdim_h;
     return L;
 }
+
+/* [xy-box patch 2026-12] Grid with a different number of nodes along y (ny != n, same spacing h): box Lx x Ly x Lz with
+ * Lx = n h, Ly = ny h. Layout idx = (i * ny + j) * nz + k; n (= nx) stays the key of the fine grid, as for grid_zdim:
+ * grid_ydim(n) = ny, grid_Ly(Lx) = Ly; other sizes are returned unchanged. MPI slabs remain along x. */
+static int g_ydim_nx = 0, g_ydim_ny = 0;
+static double g_ydim_h = 0.0;
+void grid_set_ydim(int n, int ny, double h) {
+    if (ny <= 0 || ny == n) { g_ydim_nx = 0; g_ydim_ny = 0; g_ydim_h = 0.0; return; }
+    g_ydim_nx = n; g_ydim_ny = ny; g_ydim_h = h;
+}
+int grid_ydim_active(void) { return g_ydim_ny > 0; }
+int grid_ydim(int s2) { return (g_ydim_ny > 0 && s2 == g_ydim_nx) ? g_ydim_ny : s2; }
+double grid_Ly(double L) {
+    if (g_ydim_ny > 0 && fabs(L - g_ydim_nx * g_ydim_h) <= 1e-9 * L) return g_ydim_ny * g_ydim_h;
+    return L;
+}
+long int grid_plane(int s2) { return (long int)grid_ydim(s2) * grid_zdim(s2); }

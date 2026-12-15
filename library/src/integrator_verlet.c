@@ -45,7 +45,7 @@ void verlet_integrator_part1(integrator *integrator, particles *p) {
             nj = ni + j;
             vel[nj] += 0.5 * dt * forces[nj] / masses[i];
             app = pos[nj] + dt * vel[nj];
-            const double Lj = (j == 2) ? Lz : L;
+            const double Lj = (j == 2) ? Lz : (j == 1 ? grid_Ly(L) : L);   /* [xy-box patch] */
             if (app < 0) {
                 pos[nj] = app + Lj;
             } else if (app >= Lj) {

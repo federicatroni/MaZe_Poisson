@@ -102,10 +102,17 @@ static void restrict_node(const semi_level *fl, const semi_level *cl, const doub
         for (int J = 0; J < m[1]; J++)
             for (int K = 0; K < m[2]; K++) {
                 double s = 0.0;
+                /* [z-box patch] a zero coarse z face (MAZE_Z_BC=neumann cut) is not crossed: restriction = transpose of the
+                 * prolongation below (fine node next to the cut weighs 1/2 on its own side, 0 on the other) */
+                double wz[3] = {FW[0], FW[1], FW[2]};
+                if (c[2] == 2) {
+                    if (cl->e[2][ID(m, I, J, K)] == 0.0) wz[2] = 0.5;
+                    if (cl->e[2][ID(m, I, J, WR(K - 1, m[2]))] == 0.0) wz[0] = 0.0;
+                }
                 for (int a = (c[0] == 2 ? -1 : 0); a <= (c[0] == 2 ? 1 : 0); a++)
                     for (int b = (c[1] == 2 ? -1 : 0); b <= (c[1] == 2 ? 1 : 0); b++)
                         for (int d = (c[2] == 2 ? -1 : 0); d <= (c[2] == 2 ? 1 : 0); d++) {
-                            const double w = (c[0] == 2 ? FW[a + 1] : 1.0) * (c[1] == 2 ? FW[b + 1] : 1.0) * (c[2] == 2 ? FW[d + 1] : 1.0);
+                            const double w = (c[0] == 2 ? FW[a + 1] : 1.0) * (c[1] == 2 ? FW[b + 1] : 1.0) * (c[2] == 2 ? wz[d + 1] : 1.0);
                             s += w * in[ID(n, WR(c[0] * I + a, n[0]), WR(c[1] * J + b, n[1]), WR(c[2] * K + d, n[2]))];
                         }
                 out[ID(m, I, J, K)] = s;
@@ -165,6 +172,7 @@ static void prolong_add(const semi_level *fl, const semi_level *cl, const double
                         i0[d] = p[d] / 2; w1[d] = (p[d] % 2) ? 0.5 : 0.0; i1[d] = WR(i0[d] + 1, m[d]);
                     } else { i0[d] = p[d]; i1[d] = p[d]; w1[d] = 0.0; }
                 }
+                if (c[2] == 2 && w1[2] > 0.0 && cl->e[2][ID(m, i0[0], i0[1], i0[2])] == 0.0) w1[2] = 0.0;   /* [z-box patch] no interpolation across a zero z face */
                 double s = 0.0;
                 for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int d = 0; d < 2; d++) {
                     const double w = (a ? w1[0] : 1.0 - w1[0]) * (b ? w1[1] : 1.0 - w1[1]) * (d ? w1[2] : 1.0 - w1[2]);
@@ -231,7 +239,7 @@ int semi_mg_setup(int s1, int s2, double *eps_x, double *eps_y, double *eps_z, d
     if (e != NULL && atoi(e) > 0) semi_sm = atoi(e);
     const int verbose = getenv("MAZE_MG_SEMI_VERBOSE") != NULL;
     semi_level *l0 = &L[0];
-    l0->n[0] = s1; l0->n[1] = s2; l0->n[2] = grid_zdim(s2); l0->size = (long)s1 * grid_plane(s2);   /* [z-box patch] */
+    l0->n[0] = s1; l0->n[1] = grid_ydim(s2); l0->n[2] = grid_zdim(s2);   /* [xy-box patch] ny */ l0->size = (long)s1 * grid_plane(s2);   /* [z-box patch] */
     l0->e[0] = eps_x; l0->e[1] = eps_y; l0->e[2] = eps_z; l0->k2 = k2;
     l0->r = mpi_grid_allocate(s1, s2);
     nlev = 1;
@@ -277,7 +285,7 @@ int semi_mg_setup(int s1, int s2, double *eps_x, double *eps_y, double *eps_z, d
     if (nlev < 3 || L[nlev - 1].size > 8 * SEMI_COARSEST_POINTS) {
         static int warned = 0;
         if (!warned) { fprintf(stderr, "[semi-mg] grid %dx%dx%d cannot be semi-coarsened (coarsest %ld points): using the standard V-cycle\n",
-                               s1, s2, grid_zdim(s2), L[nlev - 1].size); warned = 1; }
+                               s1, grid_ydim(s2), grid_zdim(s2), L[nlev - 1].size); warned = 1; }
         semi_mg_free(s2);
         return 0;
     }
