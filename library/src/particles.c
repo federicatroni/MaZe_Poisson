@@ -461,7 +461,7 @@ double particles_compute_forces_tf(particles *p) {
  * Uses the minimum-image z distance from zc, so the slab must sit away from the box edges. */
 static int wall_init = 0, wall_on = 0, wall_ntyp = 0, wall_wca = 0, wall_1004 = 0;
 static double wall_zc, wall_H, wall_eps, wall_s0[16];
-static double w4_eps[16], w4_rho, w4_rc; static int w4_rep = 0;   /* [graphene patch 2026-11-24] Steele 10-4 walls */
+static double w4_eps[16], w4_rho, w4_rc; static int w4_rep[16] = {0};   /* [graphene patch 2026-11-24] Steele 10-4 walls */
 static void wall_setup(void) {
     wall_init = 1;
     const char *w = getenv("MAZE_WALL");
@@ -489,9 +489,18 @@ static void wall_setup(void) {
         const char *er = getenv("MAZE_WALL_RHO"), *ec = getenv("MAZE_WALL_RC");
         w4_rho = (er ? atof(er) : 0.382) * bohr_A * bohr_A; w4_rc = (ec ? atof(ec) : 10.0) / bohr_A;
         wall_1004 = 1; wall_wca = 0;
-        const char *rp = getenv("MAZE_WALL_1004_REP");   /* repulsive part only: cut at the minimum s = sigma, shifted by -U_min */
-        w4_rep = (rp != NULL && atoi(rp) != 0);
-        if (w4_rep) mpi_printf("[graphene patch] 10-4 walls: REPULSIVE part only (cut at s = sigma, shifted)\n");
+        /* repulsive part only: cut at the minimum s = sigma, shifted by -U_min. One value = all types (as before);
+         * a comma list = per type, e.g. "1,0": type 0 repulsive only, type 1 full 10-4. */
+        const char *rp = getenv("MAZE_WALL_1004_REP");
+        if (rp != NULL) {
+            int nr = 0, rv[16]; char br[256]; strncpy(br, rp, 255); br[255] = 0;
+            for (char *tok = strtok(br, ","); tok != NULL && nr < 16; tok = strtok(NULL, ",")) rv[nr++] = atoi(tok) != 0;
+            if (nr != 1 && nr < wall_ntyp) { mpi_fprintf(stderr, "MAZE_WALL_1004_REP needs one value or one per type (%d)\n", wall_ntyp); exit(1); }
+            for (int t = 0; t < wall_ntyp; t++) w4_rep[t] = rv[nr == 1 ? 0 : t];
+        }
+        mpi_printf("[graphene patch] 10-4 walls, repulsive part only (cut at s = sigma, shifted) per type:");
+        for (int t = 0; t < wall_ntyp; t++) mpi_printf(" %d", w4_rep[t]);
+        mpi_printf("\n");
         mpi_printf("[graphene patch] Steele 10-4 walls: rho %g A^-2, rc %g A, sigma = s0, eps (kcal/mol) =", w4_rho / (bohr_A * bohr_A), w4_rc * bohr_A);
         for (int t = 0; t < wall_ntyp; t++) mpi_printf(" %g", w4_eps[t] * 627.5094740631);
         mpi_printf("\n");
@@ -513,8 +522,8 @@ static double compute_wall_forces(particles *p, double *forces) {
         if (s_top <= 0.0 || s_bot <= 0.0) { mpi_fprintf(stderr, "MAZE_WALL: particle %d crossed a wall (dz=%g bohr)\n", i, dz); exit(1); }
         if (wall_1004) {   // [graphene patch] Steele 10-4: U = c [0.4 (sg/s)^10 - (sg/s)^4] - U(rc), c = 2 pi rho eps sg^2
             const double sg = wall_s0[t], c = 2.0 * M_PI * w4_rho * w4_eps[t] * sg * sg, ss[2] = {s_top, s_bot}, sn[2] = {-1.0, 1.0};
-            const double rcut = w4_rep ? sg : w4_rc;
-            const double urc = w4_rep ? c * (0.4 - 1.0) : c * (0.4 * pow(sg / w4_rc, 10) - pow(sg / w4_rc, 4));
+            const double rcut = w4_rep[t] ? sg : w4_rc;
+            const double urc = w4_rep[t] ? c * (0.4 - 1.0) : c * (0.4 * pow(sg / w4_rc, 10) - pow(sg / w4_rc, 4));
             for (int k = 0; k < 2; k++) {
                 if (ss[k] >= rcut) continue;
                 const double x4 = pow(sg / ss[k], 4), x10 = pow(sg / ss[k], 10);
