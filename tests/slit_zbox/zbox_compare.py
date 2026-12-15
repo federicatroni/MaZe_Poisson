@@ -30,6 +30,12 @@ REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 A0 = 0.529177210903
 KT_HA = 298.15 * 3.166811563e-6
 L_REF, H_GRID, SLIT_H = 40.0, 0.5, 5.025
+LY = L_REF   # [xy-box] box side along y (L_REF = Lx); set by --lx/--ly/--h
+
+
+def set_box(a):
+    global L_REF, LY, H_GRID
+    L_REF, LY, H_GRID = a.lx, (a.ly if a.ly else a.lx), a.h
 EPS_PAR = 86.4
 RADII = (1.5, 3.0)
 WALL_S0 = '1.914,4.684'
@@ -43,10 +49,10 @@ def make_config(seed=7, n_pair=10):
     for t in ['P'] * n_pair + ['M'] * n_pair:
         dzmax = 2.0 if t == 'P' else 0.3
         while True:
-            r = np.array([rng.uniform(0, L_REF), rng.uniform(0, L_REF), 20.0 + rng.uniform(-dzmax, dzmax)])
+            r = np.array([rng.uniform(0, L_REF), rng.uniform(0, LY), L_REF / 2 + rng.uniform(-dzmax, dzmax)])
             ok = True
             for q, u in zip(pos, typ):
-                d = r - q; d[:2] -= L_REF * np.round(d[:2] / L_REF)
+                d = r - q; box = np.array([L_REF, LY]); d[:2] -= box * np.round(d[:2] / box)
                 if np.linalg.norm(d) < 0.95 * LJ[tuple(sorted((t, u), key='PM'.index))]:
                     ok = False; break
             if ok:
@@ -71,8 +77,8 @@ def run_case(a):
     wd = os.path.join(a.out, 'work_' + a.tag); os.makedirs(wd, exist_ok=True)
     if a.frames:   # frames of a trajectory: pos [nf, n_p, 3] in A (40 A box, slit at z = 20 A), types 'P'/'M'
         fr = np.load(a.frames); frames = fr['pos'].copy(); typ = [str(t) for t in fr['types']]
-        frames[:, :, :2] %= L_REF
-        frames[:, :, 2] += (a.lz - L_REF) / 2
+        frames[:, :, :2] %= np.array([L_REF, LY])
+        frames[:, :, 2] += a.lz / 2 - a.frames_zc   # slit centre of the frames -> Lz / 2 (whole grid planes)
         pos = frames[0].copy()
     else:
         pos, typ = make_config()
@@ -88,7 +94,7 @@ def run_case(a):
     with open(f'{wd}/lj.csv', 'w') as f:
         f.write('type1,type2,sigma,epsilon\n' + ''.join(f'{p},{q},{s},{0.1553 * 4.184}\n' for (p, q), s in LJ.items()))
     N = int(round(L_REF / H_GRID))
-    gs = dict(N=N, N_p=len(typ), L_ang=L_REF, L_z_ang=a.lz, eps_s=EPS_PAR, eps_int=1.0, N_typs=2,
+    gs = dict(N=N, N_p=len(typ), L_ang=L_REF, L_z_ang=a.lz, L_y_ang=LY, eps_s=EPS_PAR, eps_int=1.0, N_typs=2,
               particles_file=f'{wd}/species.csv', input_file=f'{wd}/start.csv', I=0.0, w_ang=0.0)
     md = dict(N_steps=a.steps, T=298.15, dt_fs=2.0, potential='LJ', potential_params_file=f'{wd}/lj.csv',
               integrator='VERLET', thermostat=False, method='MAZE-MULTIGRID', tol=1e-7, poisson_boltzmann=True,
@@ -121,7 +127,7 @@ def run_case(a):
             f = np.empty((len(typ), 3)); capi.get_fcs_tot(f); Ft.append(f)
             f = np.empty((len(typ), 3)); capi.get_fcs_elec(f); Fe.append(f)
             Es.append(capi.get_energy_elec() + s.potential_notelec)
-            phi = np.empty((N, N, nz)); capi.get_field(phi)
+            phi = np.empty((N, int(round(LY / H_GRID)), nz)); capi.get_field(phi)
             PH.append((phi[:, :, sl] - phi[:, :, sl].mean(axis=(0, 1), keepdims=True)).astype(np.float32))
         np.savez(f'{wd}/frames_out.npz', F_tot=np.array(Ft), F_elec=np.array(Fe), E=np.array(Es), phit=np.array(PH))
         json.dump(dict(tag=a.tag, lz=a.lz, bc=a.bc, nz=nz, points=N * N * nz, n_frames=len(frames)),
@@ -132,7 +138,7 @@ def run_case(a):
     s.update_charges(); s.update_eps_k2(); s.initialize_field()
     t_init = time.perf_counter() - t0
     s.compute_forces()
-    phi = np.empty((N, N, nz)); capi.get_field(phi)
+    phi = np.empty((N, int(round(LY / H_GRID)), nz)); capi.get_field(phi)
     F = np.empty((len(typ), 3)); capi.get_fcs_tot(F); F = F.ravel()
     E = capi.get_energy_elec() + s.potential_notelec
     phit = phi[:, :, sl] - phi[:, :, sl].mean(axis=(0, 1), keepdims=True)
@@ -180,14 +186,24 @@ def main():
     ap.add_argument('--steps', type=int, default=50); ap.add_argument('--threads', type=int, default=4)
     ap.add_argument('--out', default=os.path.join(HERE, 'out'))
     ap.add_argument('--case', action='store_true'); ap.add_argument('--bc', default='pbc')
+    ap.add_argument('--lx', type=float, default=40.0); ap.add_argument('--ly', type=float, default=None); ap.add_argument('--h', type=float, default=0.5)
+    ap.add_argument('--nz', default=None, help='box heights as grid planes (overrides --lz)'); ap.add_argument('--ref-nz', type=int, default=None)
+    ap.add_argument('--base-nz', type=int, default=None, help='speed-up baseline height in planes (default Lz = Lx)')
+    ap.add_argument('--frames-zc', type=float, default=20.0, help='slit centre z of the --frames positions (A)')
     ap.add_argument('--tag', default=''); ap.add_argument('--lz1', type=float, default=40.0); ap.add_argument('--phase', default='static')
     a = ap.parse_args()
+    set_box(a)
     if a.case:
         a.lz = a.lz1; run_case(a); return
     os.makedirs(a.out, exist_ok=True)
-    lzs = sorted({float(x) for x in a.lz.split(',')} | {a.ref_lz, L_REF}, reverse=True)
+    if a.nz:   # [xy-box] box heights as numbers of grid planes
+        a.lz = ','.join(f'{int(n) * H_GRID:.10g}' for n in a.nz.split(','))
+    if a.ref_nz:
+        a.ref_lz = float(f'{a.ref_nz * H_GRID:.10g}')
+    base_lz = float(f'{a.base_nz * H_GRID:.10g}') if a.base_nz else L_REF
+    lzs = sorted({float(x) for x in a.lz.split(',')} | {a.ref_lz, base_lz}, reverse=True)
     cases = [(f'Lz{lz:g}_{bc}', lz, bc) for lz in lzs for bc in a.bcs.split(',')]
-    rtag, btag = f'Lz{a.ref_lz:g}_{a.ref_bc}', f'Lz{L_REF:g}_pbc'
+    rtag, btag = f'Lz{a.ref_lz:g}_{a.ref_bc}', f'Lz{base_lz:g}_pbc'
     for tag, lz, bc in cases:
         for phase in ('static', 'md'):
             if a.reuse and os.path.exists(f'{a.out}/{tag}_{phase}.json'):
@@ -197,7 +213,8 @@ def main():
                 continue
             cmd = [sys.executable, os.path.abspath(__file__), '--case', '--phase', phase, '--tag', tag, '--lz1', str(lz),
                    '--bc', bc, '--model', a.model, '--eps-out', str(a.eps_out), '--eps-perp', str(a.eps_perp),
-                   '--steps', str(a.steps), '--threads', str(a.threads), '--out', a.out]
+                   '--steps', str(a.steps), '--threads', str(a.threads), '--out', a.out,
+                   '--lx', str(a.lx), '--ly', str(a.ly or a.lx), '--h', str(a.h), '--frames-zc', str(a.frames_zc)]
             if a.frames:
                 cmd += ['--frames', os.path.abspath(a.frames)]
             r = subprocess.run(cmd, capture_output=True, text=True)
@@ -212,7 +229,7 @@ def main():
     for t, lz, bc in cases:
         r = R[t]; F = np.array(r['F']); ph = np.load(f'{a.out}/work_{t}/phit.npy')
         dph = ph - phr
-        dpos = Pr - np.array(r['pos_end']); dpos[:, :2] -= L_REF * np.round(dpos[:, :2] / L_REF)
+        dpos = Pr - np.array(r['pos_end']); box = np.array([L_REF, LY]); dpos[:, :2] -= box * np.round(dpos[:, :2] / box)
         rows.append([t, f"{lz:g}", bc, f"{r['nz']}", f"{r['points'] / 1e3:.0f}k",
                      f"{np.abs(dph).max() / np.abs(phr).max():.1e}", f"{np.sqrt((dph ** 2).mean() / (phr ** 2).mean()):.1e}",
                      f"{np.abs(F - Fr).max() / np.sqrt((Fr ** 2).mean()):.1e}", f"{(r['E'] - ref['E']) / KT_HA:+.1e}",
@@ -221,7 +238,7 @@ def main():
     head = ['case', 'Lz [A]', 'z BC', 'nz', 'nodes', 'phi_t rel max', 'phi_t rel rms', 'F max/rms', 'dE [kT]',
             f"|dr| after {a.steps} steps [A]", 'init solve [s]', 'step [ms]', 'MG cycles/step', 'speed-up vs 40 A pbc']
     md = [f"# z-box comparison: model {a.model}, eps_perp {a.eps_perp}, eps_par {EPS_PAR}, eps_out {a.eps_out}, slit H {SLIT_H} A, "
-          f"h {H_GRID} A, {a.threads} threads\n", f'Accuracy reference: {rtag} (40 x 40 x {a.ref_lz:g} A, z BC {a.ref_bc}). Speed-up vs the production setup {btag} (cubic, periodic + slab correction). '
+          f"h {H_GRID} A, {a.threads} threads\n", f'Accuracy reference: {rtag} ({L_REF:g} x {LY:g} x {a.ref_lz:g} A, z BC {a.ref_bc}). Speed-up vs {btag} (periodic + slab correction). '
           'phi_t = phi minus its xy-plane mean, on the planes inside the slit. Step time = median over the MD steps (tol 1e-5).\n',
           '| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)] + ['| ' + ' | '.join(x) + ' |' for x in rows]
     open(f'{a.out}/summary.md', 'w').write('\n'.join(md) + '\n')
