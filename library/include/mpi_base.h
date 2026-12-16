@@ -51,6 +51,8 @@ void mpi_grid_collect_buffer(double *data, double *recv, int n);
 
 /* [z-box patch] nz != n along z (see mpi_base.c) */
 void grid_set_zdim(int n, int nz, double h);
+double grid_hz(double h);        /* [hz patch] z node spacing (= h unless MAZE_HZ_FAC) */
+double grid_hz_scale(void);      /* [hz patch] hz / h */
 int grid_zdim_active(void);
 int grid_zdim(int s2);
 long int grid_plane(int s2);

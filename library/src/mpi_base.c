@@ -300,15 +300,23 @@ void mpi_grid_free_uint(unsigned int *data, int n) {
  * idx = (i * n + j) * nz + k. Only the fine grid of the MaZe multigrid path uses it: grid_zdim(s2) returns nz when s2 is
  * the fine y size and s2 otherwise (coarse cubic grids of the standard multigrid keep their old meaning). */
 static int g_zdim_ny = 0, g_zdim_nz = 0;
-static double g_zdim_h = 0.0;
+static double g_zdim_h = 0.0, g_zdim_hz = 0.0;
+/* [hz patch 2026-12-16] env MAZE_HZ_FAC = f (>= 1): node spacing along z hz = h / f (h stays the x,y spacing). Only for nz != n.
+ * The PB operator is unchanged: an h x h x hz cell has the flux balance of a cubic cell with edge eps scaled by
+ * (hz/h, hz/h, h/hz) (grid_hz_scale), which the eps maps apply. Charge assignment and q.E forces use hz along z. */
 void grid_set_zdim(int n, int nz, double h) {
-    if (nz <= 0 || nz == n) { g_zdim_ny = 0; g_zdim_nz = 0; g_zdim_h = 0.0; return; }
+    if (nz <= 0 || nz == n) { g_zdim_ny = 0; g_zdim_nz = 0; g_zdim_h = 0.0; g_zdim_hz = 0.0; return; }
     g_zdim_ny = n; g_zdim_nz = nz; g_zdim_h = h;
+    const char *f = getenv("MAZE_HZ_FAC");
+    const double fac = (f != NULL && atof(f) > 0.0) ? atof(f) : 1.0;
+    g_zdim_hz = h / fac;
 }
+double grid_hz(double h) { return (g_zdim_nz > 0 && fabs(h - g_zdim_h) <= 1e-9 * h) ? g_zdim_hz : h; }
+double grid_hz_scale(void) { return (g_zdim_nz > 0) ? g_zdim_hz / g_zdim_h : 1.0; }   /* hz / h */
 int grid_zdim_active(void) { return g_zdim_nz > 0; }
 int grid_zdim(int s2) { return (g_zdim_nz > 0 && s2 == g_zdim_ny) ? g_zdim_nz : s2; }
 double grid_Lz(double L) {
-    if (g_zdim_nz > 0 && fabs(L - g_zdim_ny * g_zdim_h) <= 1e-9 * L) return g_zdim_nz * g_zdim_h;
+    if (g_zdim_nz > 0 && fabs(L - g_zdim_ny * g_zdim_h) <= 1e-9 * L) return g_zdim_nz * g_zdim_hz;
     return L;
 }
 

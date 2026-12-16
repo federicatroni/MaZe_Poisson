@@ -57,7 +57,7 @@ double update_charges(
     double px, py, pz;
 
     double L = n_grid * h;
-    const double Lz = nz * h;
+    const double hz = grid_hz(h), Lz = nz * hz;   /* [hz patch] */
     const double Ly = grid_ydim(n_grid) * h;   /* [xy-box patch] */
     double q_tot = 0.0;
     double chg;
@@ -85,7 +85,7 @@ double update_charges(
             }
             nj = neighbors[i2 + j + 1];
             nk = neighbors[i2 + j + 2];
-            app = g(px - ni*h, L, h) * g(py - nj*h, Ly, h) * g(pz - nk*h, Lz, h);
+            app = g(px - ni*h, L, h) * g(py - nj*h, Ly, h) * g(pz - nk*hz, Lz, hz);
             upd = chg * app;
             q_tot += upd;
             #pragma omp atomic update
@@ -116,7 +116,7 @@ double update_charges(
     double px, py, pz;
 
     double L = n_grid * h;
-    const double Lz = nz * h;
+    const double hz = grid_hz(h), Lz = nz * hz;   /* [hz patch] */
     const double Ly = grid_ydim(n_grid) * h;   /* [xy-box patch] */
     double q_tot = 0.0;
     double chg;
@@ -140,7 +140,7 @@ double update_charges(
             ni = neighbors[i2 + j + 0];
             nj = neighbors[i2 + j + 1];
             nk = neighbors[i2 + j + 2];
-            app = g(px - ni*h, L, h) * g(py - nj*h, Ly, h) * g(pz - nk*h, Lz, h);
+            app = g(px - ni*h, L, h) * g(py - nj*h, Ly, h) * g(pz - nk*hz, Lz, hz);
             upd = chg * app;
             q_tot += upd;
             #pragma omp atomic update

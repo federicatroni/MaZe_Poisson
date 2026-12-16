@@ -57,7 +57,8 @@ double compute_force_fd(
 
     double const h2 = 2.0 * h;
     double const L = n * h;
-    double const Ly = ny * h, Lz = nz * h;
+    double const hz = grid_hz(h);   /* [hz patch] z spacing */
+    double const Ly = ny * h, Lz = nz * hz;
     double px, py, pz, chg;
     
     // Exchange the top and bottom slices
@@ -88,7 +89,7 @@ double compute_force_fd(
             in2 = i * n2;
             jn = j * nz;
 
-            qc = chg * g(px - (i+n_start)*h, L, h) * g(py - j*h, Ly, h) * g(pz - k*h, Lz, h);
+            qc = chg * g(px - (i+n_start)*h, L, h) * g(py - j*h, Ly, h) * g(pz - k*hz, Lz, hz);
             sum_q += qc;
             // X
             i1 = (i+1) * n2;
@@ -103,7 +104,7 @@ double compute_force_fd(
             // Z
             k1 = ((k+1) % nz);
             k2 = ((k-1 + nz) % nz);
-            E = (phi[in2 + jn + k2] - phi[in2 + jn + k1]) / h2;
+            E = (phi[in2 + jn + k2] - phi[in2 + jn + k1]) / (2.0 * hz);
             forces[j0 + 2] += qc * E;
         }
     }

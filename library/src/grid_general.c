@@ -660,7 +660,7 @@ static double robin_kappa = -1.0, robin_leff = 0.0;
 static void robin_setup(const grid *g) {
     if (robin_kappa >= 0.0) return;
     const double bohr_A = 0.529177210903;
-    const int nz = grid_zdim(g->n); const double h = g->h, Lz = nz * h, L = g->L;
+    const int nz = grid_zdim(g->n); const double h = grid_hz(g->h), Lz = nz * h, L = g->L;   /* [hz patch] z spacing */
     double zc, H, eo;
     if (!slab_eps_active(&zc, &H, &eo)) { const char *w = getenv("MAZE_WALL"); double a = 0, b = 0;
         if (w == NULL || sscanf(w, "%lf,%lf", &a, &b) != 2) { mpi_fprintf(stderr, "MAZE_Z_BC=robin needs MAZE_WALL (zc,H)\n"); exit(1); }
@@ -693,7 +693,7 @@ static void z_bc_apply(grid *g) {
     const int n = g->n, nz = grid_zdim(n);
     const long ncol = (long)g->n_local * grid_ydim(n);   /* [xy-box patch] columns = n_local x ny */
     if (bc == Z_BC_ROBIN) robin_setup(g);
-    const double kh = robin_kappa * g->h;
+    const double kh = robin_kappa * grid_hz(g->h);   /* [hz patch] eps_z is stored scaled by h/hz: physical eps kappa h = eps' kappa hz */
     #pragma omp parallel for schedule(static)
     for (long c = 0; c < ncol; c++) {
         if (bc == Z_BC_DIRICHLET) { g->k2[c * nz] = Z_BC_PENALTY; continue; }
@@ -847,10 +847,16 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
     unsigned int *region = g->region;
     unsigned int *owner  = g->st_owner;
     double *slx = (double *)malloc((size_t)nz * sizeof(double)), *slz = (double *)malloc((size_t)nz * sizeof(double));
-    slab_eps_layers(nz, h, Lz, eps_s, eps_perp, slx, slz);   // [slit_dsl patch] per-layer solvent eps
+    slab_eps_layers(nz, grid_hz(h), Lz, eps_s, eps_perp, slx, slz);   // [slit_dsl patch] per-layer solvent eps ([hz patch] z spacing)
     /* [slit_dsl patch 2026-10-16] with MAZE_SHELL every cavity-touched edge lies inside its own ion's S = 1 shell (Rs - w/2 > R + h),
      * so the cavity is mixed with the bulk slit medium, not the fixed background: cavity + shell move rigidly with the ion. */
     const int shon = shell_setup();
+    {   /* [hz patch] only the cavity-free map (MAZE_NO_CAVITY=1) knows about hz != h: sphere geometry and stress tensor assume cubic cells */
+        const char *nc0 = getenv("MAZE_NO_CAVITY");
+        if (grid_hz_scale() != 1.0 && !(nc0 != NULL && atoi(nc0) != 0)) {
+            mpi_fprintf(stderr, "MAZE_HZ_FAC != 1 is implemented only for point ions (MAZE_NO_CAVITY=1, q.E forces)\n"); exit(1);
+        }
+    }
 #define OUTX(k, f) ((shon && (f) > 0.0) ? eps_s : slx[k])
 #define OUTZ(k, f) ((shon && (f) > 0.0) ? eps_perp : slz[k])
 
@@ -1008,7 +1014,8 @@ void grid_update_eps_and_k2_sphere(grid *g, particles *p)
             #pragma omp parallel for schedule(static)
             for (long idx = 0; idx < size; idx++) {
                 const int kk = idx % nz;
-                eps_x[idx] = slx[kk]; eps_y[idx] = slx[kk]; eps_z[idx] = slz[kk];
+                const double cs = grid_hz_scale();   /* [hz patch] h x h x hz cells: eps scaled by (hz/h, hz/h, h/hz) */
+                eps_x[idx] = slx[kk] * cs; eps_y[idx] = slx[kk] * cs; eps_z[idx] = slz[kk] / cs;
                 region[idx] = 0u; k2[idx] = kbar2;
             }
             mpi_grid_exchange_bot_top_uint(region, n_local, n);

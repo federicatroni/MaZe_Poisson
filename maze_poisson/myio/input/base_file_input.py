@@ -103,11 +103,14 @@ class GridSetting(BaseFileInput):
             self.h = self.L / self.N
         elif self.N * self.h != self.L:
             raise ValueError("N * h must equal L. Check your values.")
+        # [hz patch] env MAZE_HZ_FAC = f: node spacing along z hz = h / f (x, y keep h)
+        import os
+        hz = self.h / float(os.environ.get('MAZE_HZ_FAC', '1') or 1)
         if self.N_z is None:
-            self.N_z = self.N if self.L_z is None else int(round(self.L_z / self.h))
-        if self.L_z is not None and abs(self.N_z * self.h - self.L_z) > 1e-9 * self.L_z:
-            raise ValueError("N_z * h must equal L_z. Check your values.")
-        self.L_z = self.N_z * self.h
+            self.N_z = self.N if self.L_z is None else int(round(self.L_z / hz))
+        if self.L_z is not None and abs(self.N_z * hz - self.L_z) > 1e-9 * self.L_z:
+            raise ValueError("N_z * hz must equal L_z. Check your values.")
+        self.L_z = self.N_z * hz
         if self.N_y is None:
             self.N_y = self.N if self.L_y is None else int(round(self.L_y / self.h))
         if self.L_y is not None and abs(self.N_y * self.h - self.L_y) > 1e-9 * self.L_y:

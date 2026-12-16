@@ -365,7 +365,7 @@ void particles_update_nearest_neighbors_cic(particles *p) {
 
         ni = (int)floor(pos[i0] / h);
         nj = (int)floor(pos[i0 + 1] / h);
-        nk = (int)floor(pos[i0 + 2] / h);
+        nk = (int)floor(pos[i0 + 2] / grid_hz(h));   /* [hz patch] */
 
         nip = (ni + 1) % n;
         njp = (nj + 1) % grid_ydim(n);   /* [xy-box patch] */
@@ -416,7 +416,7 @@ void particles_update_nearest_neighbors_spline(particles *p) {
 
         ni = (int)floor(pos[i0] / h);
         nj = (int)floor(pos[i0 + 1] / h);
-        nk = (int)floor(pos[i0 + 2] / h);
+        nk = (int)floor(pos[i0 + 2] / grid_hz(h));   /* [hz patch] */
 
         for (int a=-1; a <= 2; a++) {
             nip = (ni + a + n) % n;
